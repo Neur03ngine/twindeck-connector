@@ -1,0 +1,27 @@
+name: TwinDeck IFC Worker
+description: Prepare renovation IFC revisions and 3D models in TwinDeck.
+version: "1.0.4"
+slug: twindeck_ifc_worker
+arch:
+  - aarch64
+  - amd64
+init: true
+startup: services
+boot: auto
+timeout: 300
+environment:
+  TWINDECK_IFC_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+options:
+  supabase_url: null
+  supabase_worker_key: null
+  graph_home_id: ""
+  graph_home_ids: []
+  graph_only: false
+schema:
+  supabase_url: url
+  supabase_worker_key: password(40,)
+  graph_home_id: str?
+  graph_home_ids:
+    - str
+  graph_only: bool

@@ -1,0 +1,7 @@
+{
+  "name": "twindeck-renovation-worker",
+  "private": true,
+  "dependencies": {
+    "@supabase/supabase-js": "2.117.2"
+  }
+}
