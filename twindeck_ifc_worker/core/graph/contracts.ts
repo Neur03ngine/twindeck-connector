@@ -17,10 +17,11 @@ export function isBuildingObject(kind: NodeKind) {
 export const edgeKinds = ['HAS_SITE', 'HAS_BUILDING', 'HAS_STOREY', 'HAS_SPACE', 'CONTAINS_WALL', 'BOUNDS_SPACE', 'DOOR_IN_SPACE', 'WINDOW_IN_SPACE', 'MONITORS',
   'HAS_CLASSIFICATION', 'FROM_MODEL', 'EXPOSES_ENTITY', 'LOCATED_IN', 'GROUP_HAS_DEVICE', 'GROUP_IN_SPACE',
   'DOCUMENT_REFERENCES_SPACE', 'DOCUMENT_REFERENCES_GROUP', 'DOCUMENT_REFERENCES_OBJECT', 'TASK_APPLIES_TO', 'TASK_REFERENCES_DOCUMENT',
-  'IFC_AGGREGATES', 'IFC_CONTAINED_IN', 'IFC_BOUNDS_SPACE', 'IFC_HAS_OPENING', 'IFC_FILLS_OPENING'] as const;
+  'IFC_AGGREGATES', 'IFC_CONTAINED_IN', 'IFC_BOUNDS_SPACE', 'IFC_HAS_OPENING', 'IFC_FILLS_OPENING',
+  'CONNECTS_SPACE', 'FINISHES_SPACE', 'INTERSECTS_SPACE', 'ADJACENT_TO', 'CONNECTED_TO'] as const;
 export type EdgeKind = typeof edgeKinds[number];
 export type Evidence = { sourceSystem: string; sourceRecordId: string; sourceRevision: string;
-  evidenceType: 'DIRECT' | 'CONFIRMED_MANUAL' | 'CONFIRMED_DERIVED'; sourcePath?: string };
+  evidenceType: 'DIRECT' | 'CONFIRMED_MANUAL' | 'CONFIRMED_DERIVED' | 'GEOMETRY_DERIVED'; sourcePath?: string };
 export type Quantity = { value: number | null; unit: string | null; sourceValue: number | null;
   sourceUnit: string | null; sourcePath: string; factor: number | null };
 export type GraphNode = { id: string; homeId: string; kind: NodeKind; sourceId: string; modelId: string | null;
@@ -61,7 +62,7 @@ export class GraphError extends Error {
     this.code = code;
   }
 }
-export const limits = { nodes: 2000, edges: 5000, bytes: 1500000, results: 50, hops: 3 } as const;
+export const limits = { nodes: 2000, edges: 5000, bytes: 1_500_000, snapshotBytes: 8_000_000, results: 50, hops: 3 } as const;
 export function identity(homeId: string, ...parts: string[]) {
   if ([homeId, ...parts].some(part => !part || part.length > 512)) throw new GraphError('INVALID_ARGUMENT');
   return 'urn:twindeck:' + [homeId, ...parts].map(encodeURIComponent).join(':');

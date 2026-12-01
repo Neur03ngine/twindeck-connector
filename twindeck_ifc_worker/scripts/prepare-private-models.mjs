@@ -14,6 +14,15 @@ const client = createClient(url, key, { auth: { persistSession: false, autoRefre
 const watch = process.argv.includes('--watch'), force = process.argv.includes('--force');
 const prepareGraph = process.env.TWINDECK_KNOWLEDGE_GRAPH === 'true';
 const validateGraph = prepareGraph ? await loadIfcGraphValidator() : undefined;
+const refreshOrigin = process.env.TWINDECK_GRAPH_REFRESH_ORIGIN;
+const refreshSecret = process.env.TWINDECK_GRAPH_SCHEDULER_SECRET;
+const sitesToken = process.env.TWINDECK_GRAPH_REFRESH_SITES_TOKEN;
+if (process.argv.includes('--require-graph-refresh') && !refreshOrigin) throw new Error('Configure the graph refresh origin.');
+if (refreshOrigin && (!prepareGraph || !/^https:\/\/[a-z0-9.-]+$/i.test(refreshOrigin) || !refreshSecret || refreshSecret.length < 32)) {
+  throw new Error('Configure an HTTPS graph refresh origin and the graph scheduler credential.');
+}
+const notified = new Set();
+const retryAfter = new Map();
 const homeIds = [...new Set([process.env.TWINDECK_PREPARE_HOME_ID, ...(process.env.TWINDECK_PREPARE_HOME_IDS?.split(',') || [])]
   .map(id => id?.trim().toLowerCase()).filter(Boolean))];
 if (homeIds.some(id => !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(id))) {
@@ -26,6 +35,7 @@ process.on('SIGTERM', () => { stopped = true; });
 
 async function run() {
   let after = '', completed = 0, failed = 0;
+  const scannedHomes = new Set();
   for (;;) {
     let query = client.from('house_models').select('id,home_id,storage_path,status,expected_bytes').eq('status', 'ready').order('id').limit(100);
     if (homeIds.length) query = query.in('home_id', homeIds);
@@ -39,9 +49,20 @@ async function run() {
     const ready = new Set((existing.data || []).filter(row => row.pipeline_version === PIPELINE_VERSION && (!prepareGraph || row.graph_path)).map(row => row.model_id));
     for (const model of models.data) {
       if (stopped) return;
-      if (!force && ready.has(model.id)) continue;
-      try { await preparePrivateModel(client, model, { validateGraph }); completed++; }
+      if (refreshOrigin) scannedHomes.add(model.home_id);
+      if (!force && ready.has(model.id)) {
+        retryAfter.delete(model.id);
+        continue;
+      }
+      if (watch && (retryAfter.get(model.id) || 0) > Date.now()) continue;
+      retryAfter.delete(model.id);
+      try {
+        await preparePrivateModel(client, model, { validateGraph });
+        notified.delete(model.home_id);
+        completed++;
+      }
       catch (error) {
+        if (watch) retryAfter.set(model.id, Date.now() + 5 * 60 * 1000);
         failed++;
         console.error(error instanceof Error ? error.message : 'A model conversion failed.');
         if (prepareGraph) {
@@ -53,6 +74,23 @@ async function run() {
     }
     after = models.data.at(-1).id;
     if (models.data.length < 100) break;
+  }
+  for (const homeId of scannedHomes) {
+    if (stopped) return;
+    if (notified.has(homeId)) continue;
+    try {
+      const endpoint = new URL('/api/knowledge-graph/maintenance', refreshOrigin);
+      endpoint.searchParams.set('homeId', homeId);
+      const response = await fetch(endpoint, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { Authorization: `Bearer ${refreshSecret}`, ...(sitesToken ? { 'OAI-Sites-Authorization': `Bearer ${sitesToken}` } : {}) },
+      });
+      if (response.status !== 202) throw new Error('Graph refresh was not queued.');
+      notified.add(homeId);
+    } catch {
+      failed++;
+      console.error('Graph publication could not be queued. Check the Sites origin and scheduler credentials.');
+    }
   }
   console.info(JSON.stringify({ prepared: completed, failed }));
   if (failed && !watch) process.exitCode = 1;

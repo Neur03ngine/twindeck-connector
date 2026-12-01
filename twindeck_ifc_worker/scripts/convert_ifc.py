@@ -43,17 +43,32 @@ def write_glb(path, document, binary_chunks):
     payload += b" " * ((-len(payload)) % 4)
     Path(path).write_bytes(struct.pack("<III", 0x46546C67, 2, 20+len(payload)+len(binary_chunks)) + struct.pack("<II", len(payload), 0x4E4F534A) + payload + binary_chunks)
 
-def quantity_units_for(model, entity, project_units):
+def quantity_units_for(entity, project_units):
     """Pair inherited and occurrence-level values with their own declared unit. Keep source numbers unchanged."""
+    def definitions(item):
+        if item.is_a("IfcTypeObject"):
+            return item.HasPropertySets or ()
+        return (relation.RelatingPropertyDefinition for relation in getattr(item, "IsDefinedBy", ())
+                if relation.is_a("IfcRelDefinesByProperties"))
+
+    # The verbose IfcOpenShell property helper raises on complex quantities,
+    # which have no scalar unit. Retain occurrence precedence by field.
+    element_type = ifcopenshell.util.element.get_type(entity)
+    quantity_sets = {}
+    for item in (element_type, entity) if element_type and element_type != entity else (entity,):
+        for definition in definitions(item):
+            if definition and definition.is_a("IfcElementQuantity"):
+                fields = quantity_sets.setdefault(definition.Name, {})
+                fields.update((quantity.Name, quantity) for quantity in definition.Quantities or ())
+
     result = {}
     dimensional_units = {"IfcQuantityLength": "LENGTHUNIT", "IfcQuantityArea": "AREAUNIT", "IfcQuantityVolume": "VOLUMEUNIT"}
-    for name, fields in ifcopenshell.util.element.get_psets(entity, qtos_only=True, verbose=True).items():
+    for name, fields in quantity_sets.items():
         units = {}
-        for field, record in fields.items():
-            expected = dimensional_units.get(record.get("class")) if isinstance(record, dict) else None
+        for field, quantity in fields.items():
+            expected = dimensional_units.get(quantity.is_a())
             if not expected:
                 continue
-            quantity = model.by_id(record["id"])
             unit = quantity.Unit or project_units.get(expected)
             if getattr(unit, "UnitType", None) != expected or not getattr(unit, "Name", None):
                 continue
@@ -98,7 +113,7 @@ def metadata_for(model):
             "properties": ifcopenshell.util.element.get_psets(entity) if entity.is_a("IfcObjectDefinition") else {},
         }
         if entities[guid]["properties"]:
-            quantity_units = quantity_units_for(model, entity, project_units)
+            quantity_units = quantity_units_for(entity, project_units)
             if quantity_units:
                 entities[guid]["quantityUnits"] = quantity_units
     def connect(parent, child):

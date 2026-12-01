@@ -317,21 +317,26 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
   const snapshot: Snapshot = { schemaVersion: 1, homeId, snapshotAt: now, fingerprint: '',
     nodes: [...nodes.values()].sort((a, b) => a.id.localeCompare(b.id)), edges: hashedEdges.sort((a, b) => a.id.localeCompare(b.id)),
     warnings: [...new Set(warnings)] };
-  snapshot.fingerprint = await sha256(JSON.stringify({ ...snapshot, snapshotAt: '', fingerprint: '' }));
+  snapshot.fingerprint = await snapshotFingerprint(snapshot);
   validateSnapshot(snapshot, homeId);
   return snapshot;
 }
 
+export function snapshotFingerprint(snapshot: Snapshot) {
+  return sha256(JSON.stringify({ ...snapshot, snapshotAt: '', fingerprint: '', sourceStamp: undefined }));
+}
+
 export function validateSnapshot(snapshot: Snapshot, homeId: string) {
-  if (snapshot.schemaVersion !== 1 || snapshot.homeId !== homeId || !Number.isFinite(Date.parse(snapshot.snapshotAt))
+  if (!snapshot || snapshot.schemaVersion !== 1 || snapshot.homeId !== homeId || !Number.isFinite(Date.parse(snapshot.snapshotAt))
+    || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.edges)
     || snapshot.nodes.length > limits.nodes || snapshot.edges.length > limits.edges
-    || new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > limits.bytes) throw new GraphError('SOURCE_UNAVAILABLE');
+    || new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > limits.snapshotBytes) throw new GraphError('SOURCE_UNAVAILABLE');
   const nodes = new Map(snapshot.nodes.map(node => [node.id, node]));
   if (nodes.size !== snapshot.nodes.length || snapshot.nodes.some(node => node.homeId !== homeId)
     || new Set(snapshot.edges.map(edge => edge.id)).size !== snapshot.edges.length
     || snapshot.edges.some(edge => edge.homeId !== homeId || !nodes.has(edge.from) || !nodes.has(edge.to)
       || !edgeKinds.includes(edge.kind) || !edge.evidence.sourceRecordId
-      || !['DIRECT', 'CONFIRMED_MANUAL', 'CONFIRMED_DERIVED'].includes(edge.evidence.evidenceType))) throw new GraphError('SOURCE_UNAVAILABLE');
+      || !['DIRECT', 'CONFIRMED_MANUAL', 'CONFIRMED_DERIVED', 'GEOMETRY_DERIVED'].includes(edge.evidence.evidenceType))) throw new GraphError('SOURCE_UNAVAILABLE');
   const parents = new Map<string, Set<string>>();
   const hierarchy = snapshot.edges.filter(edge => ['HAS_SITE', 'HAS_BUILDING', 'HAS_STOREY', 'HAS_SPACE', 'CONTAINS_WALL', 'IFC_AGGREGATES', 'IFC_CONTAINED_IN'].includes(edge.kind))
     .map(edge => edge.kind === 'IFC_CONTAINED_IN' ? { ...edge, from: edge.to, to: edge.from } : edge);

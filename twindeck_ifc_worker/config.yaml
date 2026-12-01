@@ -1,6 +1,6 @@
 name: TwinDeck IFC Worker
 description: Prepare renovation IFC revisions and 3D models in TwinDeck.
-version: "1.0.4"
+version: "1.0.6"
 slug: twindeck_ifc_worker
 arch:
   - aarch64
@@ -17,6 +17,7 @@ options:
   supabase_worker_key: null
   graph_home_id: ""
   graph_home_ids: []
+  graph_all_homes: false
   graph_only: false
 schema:
   supabase_url: url
@@ -24,4 +25,8 @@ schema:
   graph_home_id: str?
   graph_home_ids:
     - str
+  graph_all_homes: bool
   graph_only: bool
+  graph_refresh_origin: "url?"
+  graph_scheduler_secret: "password(32,)?"
+  graph_refresh_sites_token: "password?"

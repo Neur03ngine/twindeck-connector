@@ -44,9 +44,16 @@ export function validatePreparedManifest(manifest, sourceHash) {
   return manifest;
 }
 
+export function converterThreadArgs() {
+  const threads = process.env.TWINDECK_IFC_THREADS;
+  if (threads === undefined) return [];
+  if (!/^[1-8]$/.test(threads)) throw new Error('TWINDECK_IFC_THREADS must be an integer between 1 and 8.');
+  return ['--threads', threads];
+}
+
 function nativeConvert(source, output, python) {
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [fileURLToPath(new URL('../convert_ifc.py', import.meta.url)), source, '--output', output],
+    const child = spawn(python, [fileURLToPath(new URL('../convert_ifc.py', import.meta.url)), source, '--output', output, ...converterThreadArgs()],
       { windowsHide: true, stdio: 'ignore', timeout: 20 * 60000 });
     child.once('error', () => reject(new Error('Native converter could not start. Configure TWINDECK_IFC_PYTHON and install IfcOpenShell.')));
     child.once('exit', code => code === 0 ? resolve() : reject(new Error('Native IFC conversion failed.')));
