@@ -1,9 +1,13 @@
 import { boundedJson, sanitizeState } from './protocol.mjs';
+import { ArchiveStream } from './archive.mjs';
+import { CameraViewers } from './camera.mjs';
 
 export class HomeAssistant {
   constructor({ token, restUrl = 'http://supervisor/core/api', socketUrl = 'ws://supervisor/core/websocket', fetcher = fetch, socketFactory = url => new WebSocket(url) }) {
     this.token = token; this.restUrl = restUrl; this.socketUrl = socketUrl; this.fetcher = fetcher; this.socketFactory = socketFactory;
     this.connected = false; this.stopped = true; this.sequence = 0; this.pending = new Map(); this.states = new Map();
+    this.archive = new ArchiveStream();
+    this.cameraViewers = new CameraViewers({ url: socketUrl, token, socketFactory });
     this.discovery = { areas: [], registryEntities: [], registryDevices: [] }; this.temperatureUnit = '°C'; this.timezone = 'UTC';
   }
   async request(path, method = 'GET', body) {
@@ -14,9 +18,28 @@ export class HomeAssistant {
     return boundedJson(response);
   }
   snapshot() { return { connected: this.connected, entities: [...this.states.values()], discovery: this.discovery, temperatureUnit: this.temperatureUnit, timezone: this.timezone }; }
+  configureArchive(ids) {
+    const interrupted = this.archive.configure(ids, this.connected ? this.states : null);
+    if (interrupted.length) this.onArchiveInterrupted?.(interrupted);
+  }
+  async archiveCheckpoint() {
+    return this.archive.checkpoint(async () => {
+      // Ask HA for its own time; the add-on and cloud clocks can both differ.
+      // A subsequent pong fences older messages on this same subscription.
+      const seconds = await this.request('/template', 'POST', { template: '{{ as_timestamp(now()) }}' });
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) throw new Error('Home Assistant clock unavailable.');
+      await this.rpc('ping');
+      return Math.floor(seconds * 1000);
+    }, this.states);
+  }
   start() { this.stop(); this.stopped = false; this.open(); }
   stop() { this.stopped = true; clearTimeout(this.reconnect); clearTimeout(this.watchdog); clearTimeout(this.registryTimer); clearInterval(this.heartbeat); this.disconnect(); }
   disconnect() {
+    this.cameraViewers.closeAll();
+    const interrupted = this.archive.interrupt();
+    if (interrupted.length) this.onArchiveInterrupted?.(interrupted);
+    clearTimeout(this.registryTimer); clearInterval(this.inventoryTimer);
+    this.registryRefresh = undefined; this.registryDirty = false;
     this.connected = false; const socket = this.socket; this.socket = undefined; socket?.close();
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('Home Assistant disconnected.')); } this.pending.clear();
   }
@@ -27,13 +50,27 @@ export class HomeAssistant {
       this.pending.set(id, { resolve, reject, timer }); this.socket.send(JSON.stringify({ id, type, ...extra }));
     });
   }
-  async registries() {
+  refreshRegistries(socket) {
+    if (this.socket !== socket) return Promise.resolve();
+    this.registryDirty = true;
+    if (this.registryRefresh) return this.registryRefresh;
+    const pending = (async () => {
+      while (this.registryDirty && this.socket === socket) {
+        this.registryDirty = false;
+        await this.registries(socket);
+      }
+    })().finally(() => { if (this.registryRefresh === pending) this.registryRefresh = undefined; });
+    this.registryRefresh = pending;
+    return pending;
+  }
+  async registries(socket) {
     const [areas, entities, devices, floors, labels] = await Promise.all([
       ...['config/area_registry/list','config/entity_registry/list','config/device_registry/list'].map(type => this.rpc(type)),
       this.rpc('config/floor_registry/list').catch(() => []),
       this.rpc('config/label_registry/list').catch(() => []),
     ]);
     const pick = (value, keys) => Object.fromEntries(keys.filter(key => value[key] !== undefined && value[key] !== null).map(key => [key, value[key]]));
+    if (this.socket !== socket) return;
     this.discovery = {
       areas: areas.map(area => pick(area, ['area_id','name','floor_id'])),
       floors: (floors || []).map(floor => pick(floor, ['floor_id','name'])),
@@ -48,16 +85,24 @@ export class HomeAssistant {
     const states = await this.rpc('get_states');
     if (this.socket !== socket) return;
     this.states = new Map(states.map(entity => { const state = sanitizeState(entity); return [state.entity_id, state]; }));
-    for (const change of this.buffer) this.change(change); this.buffer = null;
-    await this.registries();
+    for (const event of this.buffer) this.change(event.data, event.time_fired); this.buffer = null;
+    for (const event_type of ['area_registry_updated','entity_registry_updated','device_registry_updated','floor_registry_updated','label_registry_updated']) await this.rpc('subscribe_events', { event_type });
+    await this.refreshRegistries(socket);
     const config = await this.request('/config');
     this.temperatureUnit = config.unit_system?.temperature === '°F' ? '°F' : '°C'; this.timezone = config.time_zone || 'UTC';
-    for (const event_type of ['area_registry_updated','entity_registry_updated','device_registry_updated','floor_registry_updated','label_registry_updated']) await this.rpc('subscribe_events', { event_type });
     if (this.socket !== socket) return;
     this.connected = true; this.attempt = 0; clearTimeout(this.watchdog);
+    this.archive.reset(this.states);
     this.heartbeat = setInterval(() => void this.rpc('ping').catch(() => socket.close()), 15000);
+    // Confirm inventory even when a registry event was missed.
+    this.inventoryTimer = setInterval(() => void this.refreshRegistries(socket).catch(() => socket.close()), 30000);
   }
-  change(change) { if (change.new_state) this.states.set(change.entity_id, sanitizeState(change.new_state)); else this.states.delete(change.entity_id); }
+  change(change, firedAt) {
+    this.archive.change(change, firedAt);
+    if (change.new_state) this.states.set(change.entity_id, sanitizeState(change.new_state));
+    else this.states.delete(change.entity_id);
+    if (this.connected && /^(light|switch|input_boolean)\./.test(change.entity_id)) this.onPowerStateChange?.();
+  }
   open() {
     if (this.stopped) return;
     let socket;
@@ -78,9 +123,9 @@ export class HomeAssistant {
           if (message.success === false) pending.reject(new Error('Home Assistant refused a registry request.')); else pending.resolve(message.result);
         } else if (message.type === 'event') {
           if (message.event?.event_type === 'state_changed') {
-            if (this.buffer) this.buffer.push(message.event.data); else this.change(message.event.data);
+            if (this.buffer) this.buffer.push(message.event); else this.change(message.event.data, message.event.time_fired);
           } else if (String(message.event?.event_type).endsWith('_registry_updated')) {
-            clearTimeout(this.registryTimer); this.registryTimer = setTimeout(() => void this.registries().catch(() => socket.close()), 1000);
+            clearTimeout(this.registryTimer); this.registryTimer = setTimeout(() => void this.refreshRegistries(socket).catch(() => socket.close()), 1000);
           }
         }
       } catch { socket.close(); }

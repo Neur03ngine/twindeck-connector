@@ -5,3 +5,6 @@
 !protocol.mjs
 !home-assistant.mjs
 !automations.mjs
+!ocr.mjs
+!archive.mjs
+!camera.mjs

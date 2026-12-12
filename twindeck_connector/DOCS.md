@@ -43,6 +43,22 @@ or open **Settings → Apps → Repositories** and add
 
 Leave the used pairing code in Configuration, or clear it after pairing. A persistent credential in the add-on's `/data/connection.json` lets the add-on reconnect after restarts. To replace a revoked connection, create a fresh code, replace `pairing_code`, save, and restart. Pairing the replacement revokes the previous connector for that home.
 
+### View a camera in TwinDeck
+
+Update TwinDeck Connector to **0.1.5** or later. In Home Assistant, confirm that
+the camera has a working `camera` entity with WebRTC support through go2rtc or
+the camera integration. From a browser on your home network, open TwinDeck's
+**Devices → Security**, find the camera, and select **Start live view**.
+The paired connector exchanges WebRTC setup messages. The browser receives
+video directly from Home Assistant, with no recording or cloud media relay.
+The browser must be able to reach the WebRTC address that Home Assistant
+advertises. Home Assistant's built-in go2rtc typically uses TCP port 18555.
+
+For **HD Stream (Direct)** from Tapo: Cameras Control, use TwinDeck Connector
+0.1.6 or later. In the doorbell integration's **Configure device** options,
+select **Native WebRTC (experimental)** as its **Live view mode**. Automatic
+playback on these Direct entities can use HLS inside Home Assistant.
+
 ### Private Sites hosting
 
 If the TwinDeck website is protected by the Sites **Sign in with ChatGPT** gate, machine requests also need the site's existing service-access credential. Have the site owner obtain it through the Sites connection, then enter it in the add-on's optional **sites_service_token** password field. The connector sends it only to the configured TwinDeck origin in `OAI-Sites-Authorization`; it still uses its separate home-scoped bearer credential for relay authorization. Keep the site's existing audience unchanged. This field stays empty on hosting without that platform gate. Never put this credential in the source repository, pairing code, browser page, or logs.
@@ -51,6 +67,11 @@ If the TwinDeck website is protected by the Sites **Sign in with ChatGPT** gate,
 
 The connector opens outbound HTTPS requests to your TwinDeck origin on port 443. Nothing listens on a public port. Locally, it connects to the Supervisor REST/WebSocket proxy using `SUPERVISOR_TOKEN`, which never leaves the add-on.
 
+For optional local OCR, install TwinDeck OCR 1.1.0 or newer from the website's OCR ZIP on the same Home Assistant device.
+Set the same `ocr_token` in both apps and enable Documents and Devices for that TwinDeck home.
+The home owner then selects **Enable connector OCR** in the TwinDeck connection settings.
+The token is sent only to the separate OCR app over the internal app network. The connector uses its paired home credential to fetch document jobs and send OCR results to TwinDeck. A long OCR job does not block device commands.
+
 It uploads device entity IDs and states, an allowlist of attributes used by TwinDeck (including temperatures, lighting values and friendly names), room/device/entity registries, temperature units, and timezone. Device history is requested only when TwinDeck asks for it. TwinDeck stores the latest snapshot and short-lived command jobs in its database; it does not receive general access to your LAN. Room and device names are household data visible to authorized members of that TwinDeck home.
 
 The Supervisor credential has Home Assistant administrator authority. The connector independently restricts cloud requests to supported device reads, lighting/climate and existing compatibility controls, and TwinDeck light timers. Arbitrary URLs, Home Assistant user/configuration APIs, shell commands, and arbitrary automation actions are rejected. Keep your TwinDeck origin and pairing code under your control.
@@ -58,13 +79,15 @@ The Supervisor credential has Home Assistant administrator authority. The connec
 ## Expected behavior
 
 - States and registries come from Home Assistant's WebSocket API.
-- Cloud synchronization polls every three seconds; TwinDeck checks snapshots every two seconds. Expect a few seconds of latency. This first version uses polling rather than a persistent cloud socket to work with TwinDeck's existing hosting bindings.
+- The connector opens an outbound connection to receive command notifications from TwinDeck. Changes reported by Home Assistant wake the connector so it can update light and switch tiles promptly. If notifications are interrupted, the connector checks for work every three seconds and the dashboard checks for state updates every two seconds.
 - Commands expire after twenty seconds. A dispatched command is not automatically replayed. If a request times out, inspect the device state before retrying: the device may already have acted.
 - During an internet outage, local Home Assistant continues normally. TwinDeck shows the connector offline after about thirty seconds. The add-on reconnects with backoff.
 - Repeated Home Assistant failures also mark the connection offline. The add-on reconnects automatically.
 - Disconnect in TwinDeck to revoke the connector and erase its snapshot and queued jobs. Removing only the add-on does not revoke its cloud credential.
 
 ## Troubleshooting
+
+When device history is enabled for the paired home, version 0.1.4 records state changes for the entity IDs requested by TwinDeck. The connector checks the Home Assistant clock and subscription about once per minute. It writes unacknowledged batches to the add-on data directory and resends them after reconnecting. The local retry queue holds up to 16 MiB. Longer outages, restarts, or bursts beyond the queue limits can leave gaps. TwinDeck can also request an individual device's available Recorder history for recovery.
 
 - **Pairing failed / HTTP 401:** the code may be expired or already consumed. Generate a new one, update Configuration, and restart. Also use a new code if the add-on's data was lost.
 - **HTTP 404 or HTML response:** the TwinDeck relay routes have not been deployed at that address, or the website is behind an interactive sign-in gate that blocks machine API traffic.

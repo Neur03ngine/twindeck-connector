@@ -1,8 +1,13 @@
 import { compileAutomation } from './automations.mjs';
+import { archiveHistoryRequest } from './archive.mjs';
+import { cameraRequest, validateCameraJob } from './camera.mjs';
 export const VERSION = 1;
 export const MAX_RESPONSE_BYTES = 1500000;
 const entityPattern = /^[a-z_]+\.[a-z0-9_]+$/;
-const attributes = new Set(['friendly_name','device_class','unit_of_measurement','state_class','last_reset','temperature_unit','current_temperature','temperature','target_temperature','target_temp_low','target_temp_high','current_humidity','humidity','hvac_modes','hvac_action','preset_mode','preset_modes','fan_mode','fan_modes','swing_mode','swing_modes','swing_horizontal_mode','swing_horizontal_modes','supported_features','min_temp','max_temp','target_temp_step','min','max','step','value','brightness','rgb_color','hs_color','xy_color','color_temp_kelvin','min_color_temp_kelvin','max_color_temp_kelvin','supported_color_modes','battery_level','battery','last_triggered','id','twindeck_schedule','floor_temperature','measured_temperature','local_temperature','target_temp','options']);
+const meterStatisticsPrefix = '/twindeck/energy/statistics/';
+const meterSensorId = /^sensor\.[a-z0-9_]{1,243}$/;
+const meterTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const attributes = new Set(['friendly_name','device_class','unit_of_measurement','state_class','last_reset','temperature_unit','current_temperature','temperature','target_temperature','target_temp_low','target_temp_high','current_humidity','humidity','hvac_modes','hvac_action','preset_mode','preset_modes','fan_mode','fan_modes','swing_mode','swing_modes','swing_horizontal_mode','swing_horizontal_modes','supported_features','min_temp','max_temp','target_temp_step','min','max','step','value','brightness','rgb_color','hs_color','xy_color','color_temp_kelvin','min_color_temp_kelvin','max_color_temp_kelvin','supported_color_modes','battery_level','battery','last_triggered','id','twindeck_schedule','floor_temperature','measured_temperature','local_temperature','target_temp','options','remaining_time','remain_time','remaining_time_minutes','remaining_minutes','time_remaining','finish_time','end_time','completion_time','run_state','current_course','course','cycle','process_state']);
 export function sanitizeState(entity) {
   if (!entity || !entityPattern.test(entity.entity_id) || typeof entity.state !== 'string' || !entity.attributes || typeof entity.attributes !== 'object') throw new Error('Invalid Home Assistant state.');
   return { entity_id: entity.entity_id, state: entity.state,
@@ -32,13 +37,29 @@ export async function boundedJson(response, limit = MAX_RESPONSE_BYTES) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 
+export function meterStatisticsRequest(path, method) {
+  if (method !== 'GET' || typeof path !== 'string' || !path.startsWith(meterStatisticsPrefix)) return null;
+  const [ids, start, end, extra] = path.slice(meterStatisticsPrefix.length).split('/');
+  if (!ids || !start || !end || extra !== undefined || !meterTimestamp.test(start) || !meterTimestamp.test(end)) return null;
+  const entityIds = ids.split(',');
+  if (entityIds.length > 2 || new Set(entityIds).size !== entityIds.length || !entityIds.every(id => meterSensorId.test(id))) return null;
+  const startTime = Date.parse(start), endTime = Date.parse(end);
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime || endTime - startTime > 368 * 86400000
+    || new Date(startTime).toISOString() !== start || new Date(endTime).toISOString() !== end) return null;
+  return { entityIds, start, end };
+}
+
 export function allowedRequest(path, method) {
   if (typeof path !== 'string') return false;
+  if (cameraRequest(path, method)) return true;
+  if (meterStatisticsRequest(path, method)) return true;
+  if (method === 'GET' && archiveHistoryRequest(path)) return true;
   if (method === 'GET' && /^\/config\/automation\/config\/twindeck_auto_[a-f0-9-]{36}_[a-f0-9-]{36}$/.test(path)) return true;
   if (method === 'GET' && (/^\/(config|states)$/.test(path) || /^\/states\/[a-z_]+\.[a-z0-9_]+$/.test(path))) return true;
   if (method === 'GET' && /^\/history\/period\/[0-9TZ:%.+-]+\?filter_entity_id=(climate|sensor|number|input_number)\.[a-z0-9_]+&end_time=[0-9TZ:%.+-]+$/.test(path)) return true;
   if (method === 'POST' && /^\/services\/(light|switch|fan|camera|input_boolean|automation)\/turn_(on|off)$/.test(path)) return true;
   if (method === 'POST' && /^\/services\/climate\/(set_temperature|set_hvac_mode|set_preset_mode|set_fan_mode|set_swing_mode|set_swing_horizontal_mode|turn_on|turn_off)$/.test(path)) return true;
+  if (method === 'POST' && /^\/services\/media_player\/(turn_on|turn_off|volume_up|volume_down)$/.test(path)) return true;
   if (method === 'POST' && /^\/services\/(number|input_number)\/set_value$/.test(path)) return true;
   if (method === 'POST' && /^\/services\/(select|input_select)\/select_option$/.test(path)) return true;
   if (method === 'POST' && /^\/services\/(button|input_button)\/press$/.test(path)) return true;
@@ -54,12 +75,20 @@ export function validateJob(job, now = Date.now()) {
   if (!job || typeof job.id !== 'string' || !/^[a-f0-9-]{36}$/.test(job.id) || !Number.isFinite(job.expiresAt) || job.expiresAt <= now || job.expiresAt > now + 30000 || !allowedRequest(job.path, job.method)) throw new Error('Unsupported or expired connector job.');
   if (job.method === 'GET' || job.method === 'DELETE') {
     if (job.body !== undefined) throw new Error('Unexpected request body.');
+    const meterStatistics = meterStatisticsRequest(job.path, job.method);
+    if (meterStatistics && Date.parse(meterStatistics.end) > now + 60000) throw new Error('Invalid meter-statistics date.');
     return job;
   }
   if (!job.body || typeof job.body !== 'object' || Array.isArray(job.body)) throw new Error('Invalid service body.');
+  const camera = cameraRequest(job.path, job.method);
+  if (camera) {
+    validateCameraJob(job.body, camera.action);
+    return job;
+  }
   const service = job.path.match(/^\/services\/([a-z_]+)\/([a-z_]+)$/);
   if (service) {
     const [, domain, action] = service;
+    if (domain === 'media_player' && (typeof job.body.entity_id !== 'string' || job.body.entity_id.length > 128)) throw new Error('Invalid media player target.');
     targets(job.body.entity_id, domain);
     const permitted = domain === 'light' ? ['entity_id','brightness','rgb_color','color_temp_kelvin'] : domain === 'climate' ? ['entity_id','temperature','target_temp_low','target_temp_high','hvac_mode','preset_mode','fan_mode','swing_mode','swing_horizontal_mode'] : ['number','input_number'].includes(domain) ? ['entity_id','value'] : ['select','input_select'].includes(domain) ? ['entity_id','option'] : ['entity_id'];
     if (Object.keys(job.body).some(key => !permitted.includes(key))) throw new Error('Unsupported service field.');

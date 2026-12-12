@@ -110,3 +110,56 @@ test('shutdown during pairing cannot restart Home Assistant afterward', async ()
   const running = connector.run(); connector.stop(); finish(); await running;
   assert.equal(starts, 0);
 });
+
+test('a split wake event during an active exchange triggers the next exchange immediately', {timeout: 2000}, async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), release = Promise.withResolvers();
+  let stream, count = 0, wakeRequest;
+  const ha = { start() {}, stop() {} };
+  const connector = new Connector({ origin: 'https://twindeck.example', homeAssistant: ha, log() {},
+    fetcher: async (url, options) => {
+      wakeRequest = { url, options };
+      return new Response(new ReadableStream({
+        start(controller) {
+          stream = controller;
+          options.signal.addEventListener('abort', () => controller.close(), { once: true });
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+    } });
+  connector.pair = async () => { connector.credentials = { token: credential }; };
+  connector.restoreArchive = async () => {};
+  connector.exchange = async () => {
+    count++;
+    // The stream opening can also wake the exchange once.
+    if (count === 2) { first.resolve(); await release.promise; }
+    if (count === 3) second.resolve();
+    return 10000;
+  };
+  const running = connector.run();
+  try {
+    await first.promise;
+    for (const part of ['event: wa','ke\r\n','data: 1\r\n\r\n']) stream.enqueue(new TextEncoder().encode(part));
+    await sleep(10);
+    release.resolve();
+    await second.promise;
+    assert.equal(wakeRequest.url, 'https://twindeck.example/api/devices/connector/wake');
+    assert.equal(wakeRequest.options.headers.Authorization, 'Bearer ' + credential);
+  } finally { release.resolve(); connector.stop(); await running; }
+});
+
+test('local power changes wake polling when the server does not offer a notification stream', {timeout: 2000}, async () => {
+  const idle = Promise.withResolvers(), next = Promise.withResolvers();
+  const ha = { start() {}, stop() {} };
+  const connector = new Connector({ origin: 'https://twindeck.example', homeAssistant: ha, log() {},
+    fetcher: async () => new Response(null, {status: 404}) });
+  connector.pair = async () => { connector.credentials = {token: credential}; };
+  connector.restoreArchive = async () => {};
+  let calls = 0;
+  connector.exchange = async () => { (++calls === 1 ? idle : next).resolve(); return 10000; };
+  const running = connector.run();
+  try {
+    await idle.promise;
+    ha.onPowerStateChange();
+    await next.promise;
+    assert.equal(calls, 2);
+  } finally { connector.stop(); await running; }
+});

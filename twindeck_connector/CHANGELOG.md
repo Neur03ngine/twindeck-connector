@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.1.8
+
+- Pick up power commands as soon as TwinDeck signals new work and send light and switch state changes back to the dashboard. Periodic polling continues during interruptions.
+
+## 0.1.7
+
+- Read daily Home Assistant meter statistics for TwinDeck's neighborhood energy comparison.
+
+## 0.1.6
+
+- Check the camera's advertised playback capabilities and exchange WebRTC candidates in both directions. Report when the Home Assistant camera only offers other playback modes.
+
+## 0.1.5
+
+- Set up on-demand WebRTC camera viewing in TwinDeck through Home Assistant. The connector relays signaling while Home Assistant sends video directly to the browser.
+- Relay supported media player power and volume actions for TwinDeck Wall Mode.
+
+## 0.1.4
+
+- Supply observations for archived device groups, retain pending deliveries across reconnects, and read bounded Home Assistant Recorder history.
+
+## 0.1.3
+
+- Add optional document OCR through the paired home connection, with separate local OCR processing.
+
 ## 0.1.2
 
 - Validate command deadlines using the authenticated TwinDeck response time instead of the Home Assistant host clock. Fix state reads and temperature commands being rejected when the host clock differs from the cloud.
