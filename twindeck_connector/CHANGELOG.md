@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+- Validate and run TwinDeck weekly heating and lighting schedules, including brightness, vacation dates and automatic schedule resumption.
+
 ## 0.1.8
 
 - Pick up power commands as soon as TwinDeck signals new work and send light and switch state changes back to the dashboard. Periodic polling continues during interruptions.
