@@ -1,4 +1,5 @@
-FROM node:24.19.0-bookworm-slim AS runtime
+# The ARM64 0.9.0.post1 wheel links GLIBC_2.38 despite its manylinux_2_31 tag.
+FROM node:24.19.0-trixie-slim AS runtime
 
 WORKDIR /app
 COPY local/renovation-worker/package.json local/renovation-worker/package-lock.json ./
@@ -6,7 +7,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY scripts/requirements-ifc-converter.txt scripts/requirements-ifc-fallback.txt scripts/ifc_runtime.py ./scripts/
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 python3-venv \
+    && apt-get install -y --no-install-recommends libgomp1 libegl1 libgl1 libsqlite3-0 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/ifc \
     && /opt/ifc/bin/pip install --no-cache-dir --only-binary=:all: -r scripts/requirements-ifc-converter.txt \
