@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { setTimeout } from 'node:timers/promises';
-import { PIPELINE_VERSION, preparePrivateModel } from './lib/prepare-private-model.mjs';
+import { artifactReady, checkIfcRuntime, preparePrivateModel } from './lib/prepare-private-model.mjs';
 import { loadIfcGraphValidator } from './lib/ifc-graph-validation.mjs';
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -29,6 +29,7 @@ if (homeIds.some(id => !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-
   throw new Error('Invalid conversion home filter.');
 }
 if (process.argv.includes('--require-home-filter') && !homeIds.length) throw new Error('Configure at least one home for IFC preparation.');
+if (watch) await checkIfcRuntime();
 let stopped = false;
 process.on('SIGINT', () => { stopped = true; });
 process.on('SIGTERM', () => { stopped = true; });
@@ -46,7 +47,7 @@ async function run() {
     const existing = await client.from('home_model_artifacts').select(prepareGraph ? 'model_id,pipeline_version,graph_path' : 'model_id,pipeline_version')
       .in('model_id', models.data.map(model => model.id));
     if (existing.error) throw new Error('Apply the prepared-model migration before starting the converter.');
-    const ready = new Set((existing.data || []).filter(row => row.pipeline_version === PIPELINE_VERSION && (!prepareGraph || row.graph_path)).map(row => row.model_id));
+    const ready = new Set((existing.data || []).filter(row => artifactReady(row, { watch, prepareGraph })).map(row => row.model_id));
     for (const model of models.data) {
       if (stopped) return;
       if (refreshOrigin) scannedHomes.add(model.home_id);

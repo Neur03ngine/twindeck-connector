@@ -4,13 +4,14 @@ WORKDIR /app
 COPY local/renovation-worker/package.json local/renovation-worker/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-COPY scripts/requirements-ifc-converter.txt ./
+COPY scripts/requirements-ifc-converter.txt scripts/requirements-ifc-fallback.txt scripts/ifc_runtime.py ./scripts/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/ifc \
-    && /opt/ifc/bin/pip install --no-cache-dir --only-binary=:all: -r requirements-ifc-converter.txt \
-    && /opt/ifc/bin/python -c "import ifcopenshell.geom; import ifcopenshell.util.shape"
+    && /opt/ifc/bin/pip install --no-cache-dir --only-binary=:all: -r scripts/requirements-ifc-converter.txt \
+    && /opt/ifc/bin/pip install --no-cache-dir --only-binary=:all: --no-deps --target /opt/ifc/ifc085 -r scripts/requirements-ifc-fallback.txt \
+    && /opt/ifc/bin/python scripts/ifc_runtime.py
 
 COPY scripts/renovation-worker.mjs scripts/prepare-private-models.mjs scripts/renovation-ifc.py scripts/convert_ifc.py scripts/ifc_textures.py scripts/extract_knowledge_graph.py ./scripts/
 COPY scripts/lib/process-renovation-revision.mjs scripts/lib/prepare-private-model.mjs scripts/lib/ifc-graph-validation.mjs ./scripts/lib/

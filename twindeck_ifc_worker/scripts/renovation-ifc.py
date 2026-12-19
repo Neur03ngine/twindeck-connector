@@ -4,6 +4,15 @@ import json
 import math
 import re
 from pathlib import Path
+import ifc_runtime
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("target", type=Path)
+    parser.add_argument("--edit", type=Path)
+    arguments = parser.parse_args()
+    ifc_runtime.activate(ifc_runtime.version_for(ifc_runtime.file_schema(arguments.source)))
 
 import ifcopenshell
 import ifcopenshell.api.context
@@ -28,7 +37,7 @@ class WallEditError(ValueError):
 
 
 def validate(model):
-    if model.schema not in {"IFC2X3", "IFC4", "IFC4X3"} or len(model.by_type("IfcProject")) != 1:
+    if model.schema_identifier.upper() not in ifc_runtime.PRIMARY_SCHEMAS | ifc_runtime.FALLBACK_SCHEMAS or len(model.by_type("IfcProject")) != 1:
         raise ValueError("Unsupported IFC schema or missing project")
     guids = set()
     for item in model.by_type("IfcRoot"):
@@ -275,6 +284,8 @@ def prepare(source, target, edit_path=None):
     model.write(str(target))
     result = ifcopenshell.open(str(target))
     validate(result)
+    if result.schema_identifier != model.schema_identifier:
+        raise ValueError("IFC edit changed the source schema")
     if operation == "rename" and result.by_guid(guid).Name != name:
         raise ValueError("IFC edit did not round-trip")
     if operation in ("remove_wall", "remove_wall_feature") and product_guids(result) != remaining:
@@ -299,11 +310,6 @@ def prepare(source, target, edit_path=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("target", type=Path)
-    parser.add_argument("--edit", type=Path)
-    arguments = parser.parse_args()
     try:
         prepare(arguments.source, arguments.target, arguments.edit)
     except WallEditError as error:

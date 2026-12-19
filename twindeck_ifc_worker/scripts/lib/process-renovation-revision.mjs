@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validatePreparedManifest } from './prepare-private-model.mjs';
+import { converterThreadArgs, validatePreparedManifest } from './prepare-private-model.mjs';
 
 const maxBytes = 50 * 1024 * 1024;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -38,18 +38,7 @@ function runPython(python, args, time) {
   });
 }
 
-export async function checkRenovationRuntime(python = process.env.TWINDECK_IFC_PYTHON || 'python') {
-  converterThreadArgs();
-  try { await runPython(python, ['-c', 'import ifcopenshell.geom; import ifcopenshell.util.shape'], 15000); }
-  catch { throw new Error('IfcOpenShell could not start. Configure TWINDECK_IFC_PYTHON with an allowed Python and IfcOpenShell installation.'); }
-}
-
-function converterThreadArgs() {
-  const threads = process.env.TWINDECK_IFC_THREADS;
-  if (threads === undefined) return [];
-  if (!/^[1-8]$/.test(threads)) throw new Error('TWINDECK_IFC_THREADS must be an integer between 1 and 8.');
-  return ['--threads', threads];
-}
+export { checkIfcRuntime as checkRenovationRuntime } from './prepare-private-model.mjs';
 
 async function download(storage, filename) {
   const result = await storage.download(filename);

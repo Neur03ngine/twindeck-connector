@@ -1,4 +1,4 @@
-"""Carry indexed IFC4 base-color textures through the native glTF serializer."""
+"""Carry IFC4 base-color textures and indexed face colours into prepared glTF."""
 import base64
 import copy
 import struct
@@ -75,11 +75,50 @@ def index_maps(model):
 def positive_indices(values, size):
     indices = np.asarray(values, dtype=np.int64) - 1
     if indices.size == 0 or indices.min() < 0 or indices.max() >= size:
-        raise ValueError("Invalid IFC texture index")
+        raise ValueError("Invalid IFC surface index")
     return indices
 
 
-def triangle_textures(product, mappings, scale):
+def indexed_colours(model):
+    maps = {}
+    if model.schema == "IFC2X3":
+        return maps
+    for mapping in model.by_type("IfcIndexedColourMap"):
+        face_set = mapping.MappedTo
+        if not face_set or not face_set.is_a("IfcTriangulatedFaceSet") or not mapping.Colours:
+            continue
+        try:
+            srgb = np.asarray(mapping.Colours.ColourList, dtype=float)
+            if (srgb.ndim != 2 or srgb.shape[1] != 3 or not np.isfinite(srgb).all()
+                    or (srgb < 0).any() or (srgb > 1).any()):
+                continue
+            indices = positive_indices(mapping.ColourIndex, len(srgb))
+            opacity = mapping.Opacity
+            if indices.shape != (len(face_set.CoordIndex),) or (opacity is not None and not 0 <= opacity <= 1):
+                continue
+        except (ValueError, TypeError):
+            continue
+        # glTF vertex colors are linear. The IFC palettes store display RGB.
+        linear = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+        maps[face_set.id()] = (linear, indices, opacity)
+    return maps
+
+
+def triangle_uvs(mapping, face_set, vertices):
+    try:
+        uv = np.asarray(mapping.TexCoords.TexCoordsList, dtype=float)
+        if uv.ndim != 2 or uv.shape[1] != 2 or not np.isfinite(uv).all():
+            return None
+        indices = positive_indices(mapping.TexCoordIndex or face_set.CoordIndex, len(uv))
+        if vertices.shape != indices.shape:
+            return None
+        uv[:, 1] = 1 - uv[:, 1]  # glTF images use a top-left origin.
+        return (uv[face_indices] for face_indices in indices)
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
+def triangle_appearance(product, textures, colours, scale):
     triangles = {}
     if not product.Representation:
         return triangles
@@ -90,9 +129,10 @@ def triangle_textures(product, mappings, scale):
     for rep in product.Representation.Representations:
         for resolved in resolve_items(rep):
             faces = resolved["item"]
-            if faces.id() not in mappings:
+            texture_map = textures.get(faces.id())
+            colour_map = colours.get(faces.id())
+            if not (texture_map or colour_map):
                 continue
-            mapping, texture = mappings[faces.id()]
             try:
                 if not faces.Coordinates:
                     continue
@@ -102,27 +142,35 @@ def triangle_textures(product, mappings, scale):
                 if faces.PnIndex:
                     xyz = xyz[positive_indices(faces.PnIndex, len(xyz))]
                 vertices = positive_indices(faces.CoordIndex, len(xyz))
-                uv = np.asarray(mapping.TexCoords.TexCoordsList, dtype=float)
-                if uv.ndim != 2 or uv.shape[1] != 2 or vertices.ndim != 2 or vertices.shape[1] != 3:
-                    continue
-                uv[:, 1] = 1 - uv[:, 1]  # glTF images use a top-left origin.
-                tex_indices = positive_indices(mapping.TexCoordIndex or faces.CoordIndex, len(uv))
-                if vertices.shape != tex_indices.shape or not np.all(np.isfinite(uv)):
+                if vertices.ndim != 2 or vertices.shape[1] != 3:
                     continue
             except (ValueError, IndexError, TypeError):
                 continue
-            for face, mapped in zip(vertices, tex_indices):
+            uvs = triangle_uvs(texture_map[0], faces, vertices) if texture_map else None
+            if uvs is not None:
+                appearance = ("TEXCOORD_0", texture_map[1])
+                values = uvs
+            elif colour_map:
+                palette, indices, opacity = colour_map
+                appearance = ("COLOR_0", opacity)
+                values = (tuple(palette[index]) for index in indices)
+            else:
+                continue
+            for face, value in zip(vertices, values):
                 corners = [tuple(xyz[i]) for i in face]
                 key = tuple(sorted(corners))
                 # Native tessellation may rotate/reverse the corner order.
                 # Coincident authored faces cannot be matched unambiguously.
-                triangles[key] = None if key in triangles else (texture, dict(zip(corners, uv[mapped])))
+                if appearance[0] == "TEXCOORD_0":
+                    value = dict(zip(corners, value))
+                triangles[key] = None if key in triangles else (appearance, value)
     return triangles
 
 
-def add_embedded_textures(model, doc, chunk):
-    mappings, images = index_maps(model)
-    if not mappings:
+def add_surface_appearance(model, doc, chunk):
+    textures, images = index_maps(model)
+    colours = indexed_colours(model)
+    if not (textures or colours):
         return chunk
     scale = calculate_unit_scale(model)
     original = memoryview(chunk)[8:]
@@ -158,19 +206,28 @@ def add_embedded_textures(model, doc, chunk):
                       "type": kind, "componentType": 5125 if is_index else 5126,
                       "min": values.min(axis=0).reshape(-1).tolist(), "max": values.max(axis=0).reshape(-1).tolist()})
 
-    def material(original_id, texture):
-        key = (original_id, texture.id())
+    def material(original_id, appearance):
+        attribute, style = appearance
+        key = (original_id, attribute, style)
         if key in material_ids:
             return material_ids[key]
-        mime, data, alpha = images[texture.id()]
-        if texture.id() not in texture_ids:
-            image = append("images", {"bufferView": view(data), "mimeType": mime})
-            sampler = append("samplers", {"wrapS": 10497 if texture.RepeatS else 33071, "wrapT": 10497 if texture.RepeatT else 33071})
-            texture_ids[texture.id()] = append("textures", {"source": image, "sampler": sampler})
         result = copy.deepcopy(doc["materials"][original_id])
-        result["pbrMetallicRoughness"]["baseColorTexture"] = {"index": texture_ids[texture.id()]}
-        if alpha:
-            result["alphaMode"] = "BLEND"
+        pbr = result["pbrMetallicRoughness"]
+        if attribute == "TEXCOORD_0":
+            texture = style
+            mime, data, alpha = images[texture.id()]
+            if texture.id() not in texture_ids:
+                image = append("images", {"bufferView": view(data), "mimeType": mime})
+                sampler = append("samplers", {"wrapS": 10497 if texture.RepeatS else 33071, "wrapT": 10497 if texture.RepeatT else 33071})
+                texture_ids[texture.id()] = append("textures", {"source": image, "sampler": sampler})
+            pbr["baseColorTexture"] = {"index": texture_ids[texture.id()]}
+            if alpha:
+                result["alphaMode"] = "BLEND"
+        else:
+            opacity = style if style is not None else pbr.get("baseColorFactor", (1, 1, 1, 1))[3]
+            pbr["baseColorFactor"] = [1, 1, 1, opacity]
+            if opacity < 1:
+                result["alphaMode"] = "BLEND"
         material_ids[key] = append("materials", result)
         return material_ids[key]
 
@@ -187,34 +244,35 @@ def add_embedded_textures(model, doc, chunk):
         groups = {}
         for tri, corners, key in triangle_corners(primitive):
             match = faces.get(key)
-            texture = match[0] if match else None
-            vertices, coords = groups.setdefault(texture, ([], []))
+            appearance, values = match if match else (None, None)
+            vertices, coords = groups.setdefault(appearance, ([], []))
             vertices.extend(tri)
-            if match:
-                coords.extend(match[1][p] for p in corners)
+            if appearance:
+                coords.extend((values[p] for p in corners) if appearance[0] == "TEXCOORD_0" else (values,) * 3)
         if not any(groups):
             return [primitive]
         result = []
-        for texture, (vertices, uvs) in groups.items():
+        for appearance, (vertices, coords) in groups.items():
             part = dict(primitive)
-            if texture is None:
+            if appearance is None:
                 part["indices"] = accessor(vertices, "SCALAR", 34963)
             else:
-                # Reuse vertices across neighboring triangles, splitting only at seams.
+                # Reuse vertices across neighboring triangles when their surface values agree.
                 corner_ids = {}
-                source_vertices, texcoords, indices = [], [], []
-                for vertex, coord in zip(vertices, uvs):
+                source_vertices, attributes, indices = [], [], []
+                for vertex, coord in zip(vertices, coords):
                     key = (int(vertex), *coord)
                     if key not in corner_ids:
                         corner_ids[key] = len(source_vertices)
                         source_vertices.append(vertex)
-                        texcoords.append(coord)
+                        attributes.append(coord)
                     indices.append(corner_ids[key])
                 part["indices"] = accessor(indices, "SCALAR", 34963)
                 part["attributes"] = {name: accessor(read(idx)[source_vertices], doc["accessors"][idx]["type"])
                                       for name, idx in attrs.items()}
-                part["attributes"]["TEXCOORD_0"] = accessor(texcoords, "VEC2")
-                part["material"] = material(primitive["material"], texture)
+                attribute = appearance[0]
+                part["attributes"][attribute] = accessor(attributes, "VEC2" if attribute == "TEXCOORD_0" else "VEC3")
+                part["material"] = material(primitive["material"], appearance)
             result.append(part)
         return result
 
@@ -224,11 +282,11 @@ def add_embedded_textures(model, doc, chunk):
         if mesh_id is None or mesh_id in processed:
             continue
         processed.add(mesh_id)
-        faces = triangle_textures(model.by_guid(node["name"]), mappings, scale)
+        faces = triangle_appearance(model.by_guid(node["name"]), textures, colours, scale)
         if faces:
             mesh = doc["meshes"][mesh_id]
             # The serializer merges representation items by material. If the same
-            # face was emitted twice, positions cannot identify which item owns its UVs.
+            # face was emitted twice, positions cannot identify which item owns its appearance.
             seen = set()
             for prim in mesh["primitives"]:
                 if prim.get("mode", 4) != 4:
@@ -243,7 +301,7 @@ def add_embedded_textures(model, doc, chunk):
                 continue
             mesh["primitives"] = [part for prim in mesh["primitives"] for part in
                                   (apply(prim, faces) if prim.get("mode", 4) == 4 else [prim])]
-    if not texture_ids:
+    if not material_ids:
         return chunk
     doc["buffers"][0]["byteLength"] = len(buffer)
     buffer.extend(bytes((-len(buffer)) % 4))

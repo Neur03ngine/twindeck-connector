@@ -1,6 +1,6 @@
 name: TwinDeck IFC Worker
 description: Prepare renovation IFC revisions and 3D models in TwinDeck.
-version: "1.0.6"
+version: "1.1.0"
 slug: twindeck_ifc_worker
 arch:
   - aarch64

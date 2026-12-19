@@ -1,6 +1,6 @@
 """Extract supported IFC identities and explicit relationships from source models.
 
-Run in the same pinned IfcOpenShell environment as convert_ifc.py. Output is a
+Run in the same dual IfcOpenShell environment as convert_ifc.py. Output is a
 trusted-ingestion artifact, never accepted from the browser by the query API.
 """
 from __future__ import annotations
@@ -9,6 +9,20 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import ifc_runtime
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--home", required=True)
+    parser.add_argument("--model", action="append", nargs=2, metavar=("MODEL_ID", "IFC_PATH"), required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    versions = [ifc_runtime.version_for(ifc_runtime.file_schema(path)) for _, path in args.model]
+    ifc_runtime.activate(versions[0])
+
 import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.element
@@ -197,16 +211,32 @@ def space_floor_area(model, space, settings):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--home", required=True)
-    parser.add_argument("--model", action="append", nargs=2, metavar=("MODEL_ID", "IFC_PATH"), required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    models = []
-    for model_id, filename in args.model:
+    # One process per native library. Preserve the requested model order even
+    # when multiple IFC revisions in a single bundle require different wheels.
+    models = [None] * len(args.model)
+    other = []
+    for index, (model_id, filename) in enumerate(args.model):
+        if versions[index] != ifcopenshell.version:
+            other.append(index)
+            continue
         source = Path(filename).read_bytes()
+        schema = ifc_runtime.detect_schema(source)
+        if ifc_runtime.version_for(schema) != ifcopenshell.version:
+            raise ValueError("IFC schema changed during graph extraction")
         # Parse exactly the bytes that were hashed; never hash and parse two different revisions.
         model = ifcopenshell.file.from_string(source.decode("utf-8-sig"))
-        models.append(extract_graph(model, model_id, hashlib.sha256(source).hexdigest()))
+        if model.schema_identifier.upper() != schema:
+            raise ValueError("IFC schema does not match the STEP header")
+        models[index] = extract_graph(model, model_id, hashlib.sha256(source).hexdigest())
+    if other:
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "batch.json"
+            command = [sys.executable, __file__, "--home", args.home, "--output", str(output)]
+            for index in other:
+                command.extend(["--model", *args.model[index]])
+            subprocess.run(command, check=True)
+            batch = json.loads(output.read_text(encoding="utf-8"))
+            for index, model in zip(other, batch["models"], strict=True):
+                models[index] = model
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({"schemaVersion": 1, "homeId": args.home, "models": models}, ensure_ascii=False), encoding="utf-8")

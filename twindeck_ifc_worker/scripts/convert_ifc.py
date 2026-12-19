@@ -10,16 +10,31 @@ import struct
 import tempfile
 import time
 import itertools
+import subprocess
+import sys
+import ifc_runtime
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--output", type=Path, default=Path("output/models/home"))
+    parser.add_argument("--threads", type=int)
+    args = parser.parse_args()
+    try:
+        ifc_runtime.activate(ifc_runtime.version_for(ifc_runtime.file_schema(args.source)))
+    except Exception as error:
+        parser.exit(1, f"IFC runtime selection failed: {error}\n")
+
 import numpy as np
 import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.element
 import ifcopenshell.util.shape
 import ifcopenshell.util.unit
-from ifc_textures import add_embedded_textures
+from ifc_textures import add_surface_appearance
 from extract_knowledge_graph import extract_graph, quantities_for
 
-PIPELINE_VERSION = "twindeck-glb-11"
+PIPELINE_VERSION = "twindeck-glb-12"
 
 def digest(path):
     with open(path, "rb") as stream:
@@ -161,26 +176,41 @@ def metadata_for(model):
             item["floorAreaSource"] = "ifc_quantity" if area is not None else None
     return entities
 
-def valid_cache(folder, key):
+def valid_cache(folder, key, schema=None):
     try:
         manifest = json.loads((folder / "manifest.json").read_text())
+        if schema and (manifest.get("ifcSchema") != schema or manifest.get("ifcOpenShellVersion") != ifc_runtime.version_for(schema)):
+            return False
         return manifest["cacheKey"] == key and all(digest(folder / manifest[field]) == manifest[field+"Sha256"] for field in ("glb", "metadata"))
     except (OSError, ValueError, KeyError):
         return False
 
 def convert(source, output, threads=None):
     source, output = Path(source), Path(output)
+    schema = ifc_runtime.file_schema(source)
+    version = ifc_runtime.version_for(schema)
     source_hash = digest(source)
+    if ifcopenshell.version != version:
+        # Library callers can process different schemas in a single session.
+        if __name__ == "__main__":
+            raise RuntimeError("IFC schema changed during runtime selection")
+        command = [sys.executable, __file__, str(source), "--output", str(output)]
+        if threads is not None:
+            command.extend(["--threads", str(threads)])
+        subprocess.run(command, check=True)
+        manifest = json.loads((output / "manifest.json").read_text())
+        if manifest["sourceSha256"] != source_hash or manifest["ifcOpenShellVersion"] != version:
+            raise ValueError("Unexpected IFC conversion result")
+        return manifest
     key = cache_key(source_hash)
     output.mkdir(parents=True, exist_ok=True)
-    if valid_cache(output, key):
+    if valid_cache(output, key, schema):
         print(f"Cache hit: {key}")
         return json.loads((output / "manifest.json").read_text())
     started = time.perf_counter()
-    with source.open("rb") as stream:
-        if b"ISO-10303-21" not in stream.read(1024):
-            raise ValueError("Expected an IFC STEP file (ISO-10303-21)")
     model = ifcopenshell.open(str(source))
+    if model.schema_identifier.upper() != schema:
+        raise ValueError("IFC schema does not match the STEP header")
     entities = metadata_for(model)
     warnings = []
     with tempfile.TemporaryDirectory(prefix="convert-", dir=output) as temp:
@@ -188,10 +218,12 @@ def convert(source, output, threads=None):
         settings = ifcopenshell.geom.settings()
         settings.set("use-world-coords", True)
         settings.set("apply-default-materials", True)
-        serializer_settings = ifcopenshell.geom.serializer_settings()
+        legacy = version == ifc_runtime.FALLBACK
+        serializer_settings = ifcopenshell.geom.serializer_settings() if legacy else settings
         serializer_settings.set("use-element-guids", True)
         serializer_settings.set("y-up", True)
-        serializer = ifcopenshell.geom.serializers.gltf(str(glb), settings, serializer_settings)
+        serializer = (ifcopenshell.geom.serializers.gltf(str(glb), settings, serializer_settings)
+                      if legacy else ifcopenshell.geom.serializers.gltf(str(glb), settings))
         if not serializer.ready():
             raise RuntimeError("IfcOpenShell GLB serializer is not ready")
         serializer.setFile(model)
@@ -223,7 +255,7 @@ def convert(source, output, threads=None):
         if not count:
             raise ValueError("IFC contains no supported renderable geometry")
         document, binary = read_glb(glb)
-        binary = add_embedded_textures(model, document, binary)
+        binary = add_surface_appearance(model, document, binary)
         mapped = set()
         for node in document.get("nodes", []):
             if "mesh" not in node:
@@ -281,7 +313,7 @@ def convert(source, output, threads=None):
         glb_name, meta_name = f"{key}.{digest(glb)[:12]}.glb", f"{key}.metadata.json"
         metadata = {"schemaVersion": 1, "cacheKey": key, "sourceSha256": source_hash,
                     "pipelineVersion": PIPELINE_VERSION, "ifcOpenShellVersion": ifcopenshell.version,
-                    "coordinateSystem": "glTF Y-up metres", "entities": entities,
+                    "ifcSchema": schema, "coordinateSystem": "glTF Y-up metres", "entities": entities,
                     "spaceGuids": [k for k, v in entities.items() if v["ifcClass"] == "IfcSpace"],
                     "warnings": warnings,
                     "knowledgeGraph": extract_graph(model, source_hash, source_hash, rendered)}
@@ -291,7 +323,7 @@ def convert(source, output, threads=None):
         manifest = {"schemaVersion": 1, "cacheKey": key, "sourceSha256": source_hash,
                     "pipelineVersion": PIPELINE_VERSION, "ifcOpenShellVersion": ifcopenshell.version,
                     "glb": glb_name, "metadata": meta_name, "glbSha256": digest(glb), "metadataSha256": digest(meta_path),
-                    "geometryCount": count, "conversionSeconds": round(time.perf_counter()-started, 2)}
+                    "ifcSchema": schema, "geometryCount": count, "conversionSeconds": round(time.perf_counter()-started, 2)}
         if digest(source) != source_hash:
             raise RuntimeError("Source IFC changed during conversion; rerun the import")
         # Manifest last: a failed conversion leaves the previous pair usable.
@@ -304,11 +336,6 @@ def convert(source, output, threads=None):
     return manifest
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("--output", type=Path, default=Path("output/models/home"))
-    parser.add_argument("--threads", type=int)
-    args = parser.parse_args()
     try:
         convert(args.source, args.output, args.threads)
     except Exception as error:

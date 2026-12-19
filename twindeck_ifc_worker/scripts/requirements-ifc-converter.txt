@@ -1,2 +1,1 @@
-# The native serializer API used by convert_ifc.py is not compatible with 0.9.
-ifcopenshell==0.8.5
+ifcopenshell==0.9.0.post1

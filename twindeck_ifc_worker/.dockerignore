@@ -7,6 +7,8 @@
 !local/renovation-worker/home-assistant/start.mjs
 !scripts/
 !scripts/requirements-ifc-converter.txt
+!scripts/requirements-ifc-fallback.txt
+!scripts/ifc_runtime.py
 !scripts/renovation-worker.mjs
 !scripts/prepare-private-models.mjs
 !scripts/renovation-ifc.py

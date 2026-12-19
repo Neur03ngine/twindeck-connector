@@ -2,10 +2,20 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-export const PIPELINE_VERSION = 'twindeck-glb-11';
+export const PIPELINE_VERSION = 'twindeck-glb-12';
+
+export function artifactReady(row, { watch, prepareGraph }) {
+  // HA 1.0.6 wrote v11. Keep complete artifacts on upgrade and reserve
+  // palette regeneration for explicit backfills or new revisions.
+  const compatible = row.pipeline_version === PIPELINE_VERSION
+    || (watch && PIPELINE_VERSION === 'twindeck-glb-12' && row.pipeline_version === 'twindeck-glb-11');
+  return Boolean(compatible && (!prepareGraph || row.graph_path));
+}
+
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -49,6 +59,13 @@ export function converterThreadArgs() {
   if (threads === undefined) return [];
   if (!/^[1-8]$/.test(threads)) throw new Error('TWINDECK_IFC_THREADS must be an integer between 1 and 8.');
   return ['--threads', threads];
+}
+
+export async function checkIfcRuntime(python = process.env.TWINDECK_IFC_PYTHON || 'python') {
+  converterThreadArgs();
+  const check = fileURLToPath(new URL('../ifc_runtime.py', import.meta.url));
+  try { await promisify(execFile)(python, [check], { windowsHide: true, timeout: 60000 }); }
+  catch { throw new Error('Configure TWINDECK_IFC_PYTHON with both IfcOpenShell runtimes. Check scripts/ifc_runtime.py.'); }
 }
 
 function nativeConvert(source, output, python) {
