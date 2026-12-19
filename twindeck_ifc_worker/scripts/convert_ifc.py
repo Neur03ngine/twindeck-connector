@@ -19,6 +19,8 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path, default=Path("output/models/home"))
     parser.add_argument("--threads", type=int)
+    parser.add_argument("--allow-metadata-only", action="store_true",
+                        help="Allow unrepresented products when preparing an IFC knowledge graph")
     args = parser.parse_args()
     try:
         ifc_runtime.activate(ifc_runtime.version_for(ifc_runtime.file_schema(args.source)))
@@ -185,7 +187,19 @@ def valid_cache(folder, key, schema=None):
     except (OSError, ValueError, KeyError):
         return False
 
-def convert(source, output, threads=None):
+def metadata_scene(model, entities):
+    """Keep IFC identities in a glTF scene without inventing renderable shapes."""
+    products = model.by_type("IfcProduct")
+    if (len(model.by_type("IfcProject")) != 1 or not products or model.by_type("IfcShapeRepresentation")
+            or any(p.Representation is not None or not p.GlobalId for p in products)):
+        raise ValueError("IFC contains no supported renderable geometry")
+    nodes = [{"name": p.GlobalId, "extras": {key: entities[p.GlobalId][key] for key in ("guid", "ifcClass", "name")}}
+             for p in products]
+    return {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}],
+            "nodes": nodes, "extras": {"metadataOnly": True}}
+
+
+def convert(source, output, threads=None, *, allow_metadata_only=False):
     source, output = Path(source), Path(output)
     schema = ifc_runtime.file_schema(source)
     version = ifc_runtime.version_for(schema)
@@ -195,6 +209,8 @@ def convert(source, output, threads=None):
         if __name__ == "__main__":
             raise RuntimeError("IFC schema changed during runtime selection")
         command = [sys.executable, __file__, str(source), "--output", str(output)]
+        if allow_metadata_only:
+            command.append("--allow-metadata-only")
         if threads is not None:
             command.extend(["--threads", str(threads)])
         subprocess.run(command, check=True)
@@ -205,8 +221,11 @@ def convert(source, output, threads=None):
     key = cache_key(source_hash)
     output.mkdir(parents=True, exist_ok=True)
     if valid_cache(output, key, schema):
+        manifest = json.loads((output / "manifest.json").read_text())
+        if manifest.get("metadataOnly") and not allow_metadata_only:
+            raise ValueError("IFC contains no supported renderable geometry")
         print(f"Cache hit: {key}")
-        return json.loads((output / "manifest.json").read_text())
+        return manifest
     started = time.perf_counter()
     model = ifcopenshell.open(str(source))
     if model.schema_identifier.upper() != schema:
@@ -252,10 +271,14 @@ def convert(source, output, threads=None):
                     break
         serializer.finalize()
         del serializer
-        if not count:
+        if count:
+            document, binary = read_glb(glb)
+            binary = add_surface_appearance(model, document, binary)
+        elif allow_metadata_only:
+            document, binary = metadata_scene(model, entities), b""
+            warnings.append("IFC products have no shape representations. Only model data is available.")
+        else:
             raise ValueError("IFC contains no supported renderable geometry")
-        document, binary = read_glb(glb)
-        binary = add_surface_appearance(model, document, binary)
         mapped = set()
         for node in document.get("nodes", []):
             if "mesh" not in node:
@@ -317,6 +340,8 @@ def convert(source, output, threads=None):
                     "spaceGuids": [k for k, v in entities.items() if v["ifcClass"] == "IfcSpace"],
                     "warnings": warnings,
                     "knowledgeGraph": extract_graph(model, source_hash, source_hash, rendered)}
+        if not count:
+            metadata["metadataOnly"] = True
         meta_path = Path(temp) / meta_name
         meta_path.write_text(json.dumps(metadata, default=str, separators=(",", ":")), encoding="utf-8")
         meta_name = f"{key}.{digest(meta_path)[:12]}.metadata.json"
@@ -324,6 +349,8 @@ def convert(source, output, threads=None):
                     "pipelineVersion": PIPELINE_VERSION, "ifcOpenShellVersion": ifcopenshell.version,
                     "glb": glb_name, "metadata": meta_name, "glbSha256": digest(glb), "metadataSha256": digest(meta_path),
                     "ifcSchema": schema, "geometryCount": count, "conversionSeconds": round(time.perf_counter()-started, 2)}
+        if not count:
+            manifest["metadataOnly"] = True
         if digest(source) != source_hash:
             raise RuntimeError("Source IFC changed during conversion; rerun the import")
         # Manifest last: a failed conversion leaves the previous pair usable.
@@ -337,6 +364,6 @@ def convert(source, output, threads=None):
 
 if __name__ == "__main__":
     try:
-        convert(args.source, args.output, args.threads)
+        convert(args.source, args.output, args.threads, allow_metadata_only=args.allow_metadata_only)
     except Exception as error:
         parser.exit(1, f"IFC conversion failed: {error}\n")

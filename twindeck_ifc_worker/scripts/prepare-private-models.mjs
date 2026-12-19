@@ -65,7 +65,9 @@ async function run() {
       catch (error) {
         if (watch) retryAfter.set(model.id, Date.now() + 5 * 60 * 1000);
         failed++;
-        console.error(error instanceof Error ? error.message : 'A model conversion failed.');
+        // Correlate retries without logging the household, storage path or private file name.
+        const reference = /^[0-9a-f]{8}-/i.test(model.id) ? model.id.slice(0, 8) : 'unknown';
+        console.error(`IFC model ${reference}:`, error instanceof Error ? error.message : 'A model conversion failed.');
         if (prepareGraph) {
           const status = await client.from('house_models').update({ graph_preparation_failed_at: new Date().toISOString() })
             .eq('id', model.id).eq('home_id', model.home_id).eq('status', 'ready');

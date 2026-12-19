@@ -68,9 +68,10 @@ export async function checkIfcRuntime(python = process.env.TWINDECK_IFC_PYTHON |
   catch { throw new Error('Configure TWINDECK_IFC_PYTHON with both IfcOpenShell runtimes. Check scripts/ifc_runtime.py.'); }
 }
 
-function nativeConvert(source, output, python) {
+function nativeConvert(source, output, python, prepareGraph) {
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [fileURLToPath(new URL('../convert_ifc.py', import.meta.url)), source, '--output', output, ...converterThreadArgs()],
+    const child = spawn(python, [fileURLToPath(new URL('../convert_ifc.py', import.meta.url)), source, '--output', output,
+      ...converterThreadArgs(), ...(prepareGraph ? ['--allow-metadata-only'] : [])],
       { windowsHide: true, stdio: 'ignore', timeout: 20 * 60000 });
     child.once('error', () => reject(new Error('Native converter could not start. Configure TWINDECK_IFC_PYTHON and install IfcOpenShell.')));
     child.once('exit', code => code === 0 ? resolve() : reject(new Error('Native IFC conversion failed.')));
@@ -109,13 +110,17 @@ export async function preparePrivateModel(client, model, { python = process.env.
   const directory = await mkdtemp(path.join(root, 'twindeck-ifc-'));
   try {
     const bucket = client.storage.from('twindeck-models');
+    if (validateGraph && (!Number.isSafeInteger(model.expected_bytes) || model.expected_bytes < 1 || model.expected_bytes > MAX_BYTES)) {
+      throw new Error('Missing or invalid expected IFC file size.');
+    }
     const downloaded = await bucket.download(model.storage_path);
-    if (downloaded.error || !downloaded.data || downloaded.data.size > MAX_BYTES
-      || (validateGraph && downloaded.data.size !== model.expected_bytes)) throw new Error('Private IFC download failed or exceeded its size limit.');
+    if (downloaded.error || !downloaded.data) throw new Error('Private IFC download failed.');
+    if (!downloaded.data.size || downloaded.data.size > MAX_BYTES) throw new Error('Private IFC is empty or exceeds its size limit.');
+    if (validateGraph && downloaded.data.size !== model.expected_bytes) throw new Error('Downloaded IFC size differs from the expected size.');
     const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
     const sourceHash = sha(bytes), source = path.join(directory, 'source.ifc'), output = path.join(directory, 'prepared');
     await writeFile(source, bytes);
-    await convert(source, output, python);
+    await convert(source, output, python, Boolean(validateGraph));
     const manifest = validatePreparedManifest(JSON.parse(await readFile(path.join(output, 'manifest.json'), 'utf8')), sourceHash);
     const glb = await readFile(path.join(output, manifest.glb)), metadata = await readFile(path.join(output, manifest.metadata));
     if (sha(glb) !== manifest.glbSha256 || sha(metadata) !== manifest.metadataSha256 || glb.length > MAX_BYTES || metadata.length > MAX_BYTES) {
@@ -152,7 +157,11 @@ export async function preparePrivateModel(client, model, { python = process.env.
       room_area_source: room.floorAreaSource || null,
     }));
     for (let start = 0; start < rooms.length; start += 200) {
-      const saved = await client.from('home_nodes').upsert(rooms.slice(start, start + 200), { onConflict: 'home_id,kind,external_key' });
+      // Restored rooms may already carry labels and links even when their
+      // original IFC contains no shapes. Retain the existing room record.
+      const saved = await client.from('home_nodes').upsert(rooms.slice(start, start + 200), {
+        onConflict: 'home_id,kind,external_key', ignoreDuplicates: parsed.metadataOnly === true,
+      });
       if (saved.error) throw new Error('Room details could not be published. Apply the room-details migration first.');
     }
     const index = await client.from('home_model_indexes').select('parser_version').eq('home_id', model.home_id)

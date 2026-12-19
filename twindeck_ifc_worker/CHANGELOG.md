@@ -1,5 +1,11 @@
 # TwinDeck IFC Worker
 
+## 1.1.1
+
+- Keep rooms and relationships available for private IFC models that have no shape representations. Existing room labels are preserved.
+- Continue to report conversion failures when a model contains representations that cannot be rendered.
+- Distinguish download errors from missing or mismatched file sizes. Log a short model reference to help identify repeated failures without exposing the private filename.
+
 ## 1.1.0
 
 - Select IfcOpenShell 0.9.0.post1 for IFC2X3, IFC4 and IFC4X3_ADD2. Keep 0.8.5 for IFC4X1, IFC4X2, IFC4X3, IFC4X3_TC1 and IFC4X3_ADD1.
