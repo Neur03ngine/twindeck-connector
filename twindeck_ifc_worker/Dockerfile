@@ -17,7 +17,7 @@ RUN apt-get update \
 COPY scripts/renovation-worker.mjs scripts/prepare-private-models.mjs scripts/renovation-ifc.py scripts/convert_ifc.py scripts/ifc_textures.py scripts/extract_knowledge_graph.py ./scripts/
 COPY scripts/lib/process-renovation-revision.mjs scripts/lib/prepare-private-model.mjs scripts/lib/ifc-graph-validation.mjs ./scripts/lib/
 COPY core/graph/ifcPreparation.ts core/graph/projection.ts core/graph/contracts.ts core/graph/homeDoors.ts ./core/graph/
-COPY core/contracts/deviceCategories.ts core/contracts/documentMetadata.ts core/contracts/documentTypes.ts ./core/contracts/
+COPY core/contracts/deviceCategories.ts core/contracts/documentMetadata.ts core/contracts/documentTypes.ts core/contracts/ifcDeviceReference.ts ./core/contracts/
 
 ENV NODE_ENV=production TWINDECK_IFC_PYTHON=/opt/ifc/bin/python TWINDECK_NATIVE_GRAPH_VALIDATOR=true
 

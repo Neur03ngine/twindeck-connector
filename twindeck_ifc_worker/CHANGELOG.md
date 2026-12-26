@@ -1,5 +1,11 @@
 # TwinDeck IFC Worker
 
+## 1.1.2
+
+- Check for unprepared models without fetching the full inventory every 30 seconds. Keep periodic reconciliation and version 11 compatibility.
+- Back off idle renovation checks up to two minutes and resume promptly after work.
+- Include the current TwinDeck IFC graph validator and its device reference dependency.
+
 ## 1.1.1
 
 - Keep rooms and relationships available for private IFC models that have no shape representations. Existing room labels are preserved.

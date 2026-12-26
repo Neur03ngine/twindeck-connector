@@ -24,7 +24,16 @@ const client = createClient(endpoint, key, {
 const watch = process.argv.includes('--watch');
 let stopping = false;
 let connected = false;
-for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => { stopping = true; });
+const shutdown = new AbortController();
+for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => { stopping = true; shutdown.abort(); });
+let nextDelay = 10000;
+async function idle() {
+  if (!watch || stopping) return;
+  const delay = nextDelay;
+  nextDelay = Math.min(120000, delay * 2);
+  try { await setTimeout(delay, undefined, { signal: shutdown.signal }); }
+  catch (error) { if (!stopping) throw error; }
+}
 
 do {
   try {
@@ -35,9 +44,10 @@ do {
       connected = true;
     }
     if (!claim.data) {
-      if (watch && !stopping) await setTimeout(10000);
+      await idle();
       continue;
     }
+    nextDelay = 10000;
     const job = claim.data;
     let digest = null;
     let failure = 'Het IFC-model kon niet worden gevalideerd of verwerkt.';
@@ -57,6 +67,6 @@ do {
     connected = false;
     console.error(error instanceof Error ? error.message : 'Revision worker failed.');
     if (!watch) process.exitCode = 1;
-    if (watch && !stopping) await setTimeout(10000);
+    await idle();
   }
 } while (watch && !stopping);

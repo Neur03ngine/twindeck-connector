@@ -8,12 +8,32 @@ import { fileURLToPath } from 'node:url';
 
 export const PIPELINE_VERSION = 'twindeck-glb-12';
 
-export function artifactReady(row, { watch, prepareGraph }) {
+export function compatiblePipelines(watch) {
   // HA 1.0.6 wrote v11. Keep complete artifacts on upgrade and reserve
   // palette regeneration for explicit backfills or new revisions.
-  const compatible = row.pipeline_version === PIPELINE_VERSION
-    || (watch && PIPELINE_VERSION === 'twindeck-glb-12' && row.pipeline_version === 'twindeck-glb-11');
-  return Boolean(compatible && (!prepareGraph || row.graph_path));
+  return watch && PIPELINE_VERSION === 'twindeck-glb-12'
+    ? [PIPELINE_VERSION, 'twindeck-glb-11'] : [PIPELINE_VERSION];
+}
+
+export function artifactReady(row, { watch, prepareGraph }) {
+  return Boolean(compatiblePipelines(watch).includes(row.pipeline_version) && (!prepareGraph || row.graph_path));
+}
+
+// An empty embed with is.null is a PostgREST anti-join. Ask for one
+// candidate, never the private file inventory, on idle watch ticks.
+export async function hasPendingModel(client, homeIds, prepareGraph, deferred) {
+  let query = client.from('house_models')
+    .select('id,ready:home_model_artifacts!home_model_artifacts_model_home_fk()')
+    .eq('status', 'ready').in('ready.pipeline_version', compatiblePipelines(true))
+    .is('ready', null).limit(1);
+  if (prepareGraph) query = query.not('ready.graph_path', 'is', null);
+  if (homeIds.length) query = query.in('home_id', homeIds);
+  if (deferred.length) query = query.not('id', 'in', '(' + deferred.slice(0, 100).join(',') + ')');
+  const { data, error } = await query;
+  // Older PostgREST installations without the relation can still scan.
+  if (error?.code === 'PGRST200' || error?.code === 'PGRST201') return true;
+  if (error || !Array.isArray(data)) throw Error('Private model queue is unavailable.');
+  return data.length !== 0;
 }
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;

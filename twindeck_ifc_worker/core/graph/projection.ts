@@ -1,12 +1,14 @@
-import type { DeviceSettings, Discovery, EntityState } from '../../app/devices/types';
+import type { DeviceSettings, Discovery, EntityState, ModelReference } from '../../app/devices/types';
 import { additionalIfcElementKinds, GraphError, identity, ifcKinds, isBuildingObject, edgeKinds, limits, sha256 } from './contracts';
 import { contactCategory } from './homeDoors';
-import { isSecurityEntity } from '../contracts/deviceCategories';
 import { normalizeDocumentType } from '../contracts/documentTypes';
 import { isDrawingType } from '../contracts/documentMetadata';
+import { isSecurityEntity } from '../contracts/deviceCategories';
+import { compatibleIfcDeviceClass, resolveIfcDeviceReference, type ModelVersionFamilies } from '../contracts/ifcDeviceReference';
 import type { Association, DocumentRecord, EdgeKind, Evidence, GraphEdge, GraphNode, GraphTask, IfcModel, LinkedElement, Snapshot } from './contracts';
 
 export type ProjectionSources = { homeId: string; models: IfcModel[]; instanceId: string;
+  modelVersionFamilies?: ModelVersionFamilies;
   discovery: Discovery; states: EntityState[]; settings: DeviceSettings; settingsRevision: number;
   documents: DocumentRecord[]; associations: Association[]; tasks?: GraphTask[]; linkedElements?: LinkedElement[]; warnings?: string[] };
 const text = (value: unknown) => typeof value === 'string' ? value.slice(0, 300) : null;
@@ -16,7 +18,6 @@ const fields: Record<string, string[]> = {
 };
 const unitFor = (key: string) => /Volume$/.test(key) ? 'm³' : /Area$/.test(key) ? 'm²' : 'm';
 const expandedIfcKinds = new Set<string>(additionalIfcElementKinds);
-const originalIfcClasses = new Set(ifcKinds.filter(kind => !expandedIfcKinds.has(kind)).map(kind => kind.toUpperCase()));
 
 function documentEdge(kind: Association['targetKind'], target: GraphNode | undefined): EdgeKind | undefined {
   if (!target) return;
@@ -57,11 +58,18 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
     const modelRef = ref('model', model.modelId, 'revision', model.revision);
     const evidence = (id: string, sourcePath?: string): Evidence => ({ sourceSystem: 'IFC', sourceRecordId: id,
       sourceRevision: model.revision, evidenceType: 'DIRECT', ...(sourcePath ? { sourcePath } : {}) });
+    // Both trusted extractor generations enumerated every IfcWindow subtype,
+    // including windows without room boundaries. Require their capability signature.
+    const capabilities = model.capabilities;
+    const legacyWindowInventory = capabilities?.windowSpaceBoundaries === true
+      && (capabilities.expandedElementInventory === true
+        || capabilities.doorSpaceBoundaries === true && capabilities.doorInventory === true);
+    const windowInventory = capabilities?.windowInventory === true
+      || (capabilities?.windowInventory === undefined && legacyWindowInventory);
     addNode({ id: modelRef, homeId, kind: 'IfcSourceModel', sourceId: model.modelId, modelId: model.modelId,
       revision: model.revision, attributes: { doorSpaceBoundaries: model.capabilities?.doorSpaceBoundaries === true,
         doorInventory: model.capabilities?.doorInventory === true,
-        windowSpaceBoundaries: model.capabilities?.windowSpaceBoundaries === true,
-        windowInventory: model.capabilities?.windowInventory === true }, evidence: evidence(model.modelId) });
+        windowSpaceBoundaries: model.capabilities?.windowSpaceBoundaries === true, windowInventory }, evidence: evidence(model.modelId) });
     const guids = new Set<string>();
     for (const entity of model.entities) {
       if (!ifcKinds.includes(entity.ifcClass) || guids.has(entity.guid)) throw new GraphError('INVALID_ARGUMENT');
@@ -93,7 +101,7 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
         } : {}),
         materials: (entity.materials || []).map(material => ({ name: text(material.name), sourceRecordId: text(material.sourceRecordId) })),
       };
-      // Revision is part of the identity: reused GUIDs never silently inherit old links.
+      // IFC nodes remain version-specific. Device links resolve against the active model below.
       const nodeId = ref('model', model.modelId, 'revision', model.revision, 'ifc', entity.guid);
       addNode({ id: nodeId, homeId, kind: entity.ifcClass, sourceId: entity.guid, modelId: model.modelId,
         revision: model.revision, attributes, evidence: evidence(entity.guid) });
@@ -120,12 +128,9 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
         else if (a.kind === 'IfcWindow') kind = 'WINDOW_IN_SPACE';
         else if (expandedIfcKinds.has(a.kind)) kind = 'IFC_BOUNDS_SPACE';
         else throw new GraphError('INVALID_ARGUMENT');
-      } else if (relation.type === 'IfcRelVoidsElement') {
+      } else if (relation.type === 'IfcRelVoidsElement' || relation.type === 'IfcRelFillsElement') {
         if (!isBuildingObject(a.kind) || a.kind === 'IfcOpeningElement' || b.kind !== 'IfcOpeningElement') throw new GraphError('INVALID_ARGUMENT');
-        kind = 'IFC_HAS_OPENING';
-      } else if (relation.type === 'IfcRelFillsElement') {
-        if (!isBuildingObject(a.kind) || a.kind === 'IfcOpeningElement' || b.kind !== 'IfcOpeningElement') throw new GraphError('INVALID_ARGUMENT');
-        kind = 'IFC_FILLS_OPENING';
+        kind = relation.type === 'IfcRelVoidsElement' ? 'IFC_HAS_OPENING' : 'IFC_FILLS_OPENING';
       } else if (relation.type === 'IfcRelAggregates') {
         const hierarchy: Record<string, EdgeKind> = { 'IfcProject:IfcSite': 'HAS_SITE', 'IfcSite:IfcBuilding': 'HAS_BUILDING',
           'IfcBuilding:IfcBuildingStorey': 'HAS_STOREY', 'IfcBuildingStorey:IfcSpace': 'HAS_SPACE' };
@@ -139,23 +144,41 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
     }
   }
   const modelRevisions = new Map(source.models.map(model => [model.modelId, model.revision]));
+  const extractedKinds = new Set(ifcKinds.filter(kind => !expandedIfcKinds.has(kind)).map(kind => kind.toUpperCase()));
   for (const element of source.linkedElements || []) {
     const revision = modelRevisions.get(element.modelId);
-    if (!revision || !/^Ifc[A-Za-z0-9]+$/i.test(element.ifcClass) || originalIfcClasses.has(element.ifcClass.toUpperCase())) continue;
+    if (!revision || !/^Ifc[A-Za-z0-9]+$/i.test(element.ifcClass) || (extractedKinds.has(element.ifcClass.toUpperCase()) && element.ifcClass.toUpperCase() !== 'IFCWINDOW')) continue;
     const id = ref('model', element.modelId, 'revision', revision, 'ifc', element.ifcGuid);
     if (nodes.has(id)) continue;
     const evidence: Evidence = { sourceSystem: 'TWINDECK_SUPABASE', sourceRecordId: element.ifcGuid,
       sourceRevision: revision, sourcePath: 'home_nodes', evidenceType: 'DIRECT' };
-    addNode({ id, homeId, kind: 'IfcElement', modelId: element.modelId, sourceId: element.ifcGuid, revision,
+    addNode({ id, homeId, kind: /^IfcWindow(?:StandardCase)?$/i.test(element.ifcClass) ? 'IfcWindow' : 'IfcElement', modelId: element.modelId, sourceId: element.ifcGuid, revision,
       attributes: { name: text(element.name), ifcClass: text(element.ifcClass) }, evidence });
     addEdge('FROM_MODEL', id, ref('model', element.modelId, 'revision', revision), evidence);
   }
   const spaces = [...nodes.values()].filter(node => node.kind === 'IfcSpace');
-  // Exact persistent/cloud model references only. Session-local viewer IDs cannot establish identity.
+  const deviceTargets = new Map<string, { guid: string; sourceModelId: string; node: GraphNode }[]>();
+  for (const node of nodes.values()) {
+    if (!node.modelId || node.kind === 'IfcSourceModel' || node.kind === 'ClassificationRef') continue;
+    const targets = deviceTargets.get(node.sourceId) ?? [];
+    targets.push({ guid: node.sourceId, sourceModelId: node.modelId, node });
+    deviceTargets.set(node.sourceId, targets);
+  }
+  function deviceTarget(reference: ModelReference, compatible: (node: GraphNode) => boolean) {
+    return resolveIfcDeviceReference(reference, deviceTargets.get(reference.guid) ?? [], '', source.modelVersionFamilies,
+      target => compatible(target.node))?.node;
+  }
+  // Device groups retain their existing exact model binding.
   function spaceFor(guid: string, modelId?: string) {
     const matches = spaces.filter(node => node.sourceId === guid && (!modelId || node.modelId === modelId || `cloud-${node.modelId}` === modelId));
     if (matches.length !== 1) { warnings.push('UNRESOLVED_SPACE_MAPPING'); return null; }
     return matches[0];
+  }
+  function mappedSpace(guid: string, modelId: string) {
+    if (!modelId) return spaceFor(guid);
+    const space = deviceTarget({ guid, modelId, sourceModelId: modelId }, node => node.kind === 'IfcSpace');
+    if (!space) warnings.push('UNRESOLVED_SPACE_MAPPING');
+    return space;
   }
   const settingsEvidence = (record: string, derived = false): Evidence => ({ sourceSystem: 'TWINDECK_DEVICES', sourceRecordId: record,
     sourceRevision: String(source.settingsRevision), evidenceType: derived ? 'CONFIRMED_DERIVED' : 'CONFIRMED_MANUAL' });
@@ -169,14 +192,10 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
     const key = registry.get(state.entity_id)?.device_id || `home_assistant:${state.entity_id}`;
     contactCounts.set(key, (contactCounts.get(key) || 0) + 1);
   }
-  function addMonitor(entityRef: string, modelId: string | undefined, guid: string, ifcClass: string, recordId: string) {
-    const models = source.models.filter(model => model.modelId === modelId || `cloud-${model.modelId}` === modelId);
-    if (models.length !== 1) return;
-    const model = models[0];
-    const target = nodes.get(ref('model', model.modelId, 'revision', model.revision, 'ifc', guid));
-    const mappedClass = ifcClass?.toUpperCase();
-    if (target && (target.kind === 'IfcDoor' || target.kind === 'IfcWindow')
-      && (mappedClass === target.kind.toUpperCase() || mappedClass === `${target.kind}StandardCase`.toUpperCase())) {
+  function addMonitor(entityRef: string, reference: ModelReference, ifcClass: string, recordId: string) {
+    const target = deviceTarget(reference, node => (node.kind === 'IfcDoor' || node.kind === 'IfcWindow')
+      && !!ifcClass && compatibleIfcDeviceClass(ifcClass, node.kind));
+    if (target) {
       addEdge('MONITORS', entityRef, target.id, settingsEvidence(recordId, true));
     }
   }
@@ -216,26 +235,31 @@ export async function projectGraph(source: ProjectionSources, now = new Date().t
     addEdge('EXPOSES_ENTITY', deviceRef, entityRef, haEvidence);
     deviceIds.set(physicalId, deviceRef); deviceIds.set(`home_assistant:${state.entity_id}`, deviceRef);
     if (configuration) {
-      const space = configuration.room?.sourceModelId ? spaceFor(configuration.room.guid, configuration.room.sourceModelId) : null;
+      const room = configuration.room;
+      const space = room && (room.sourceModelId || room.sourceModelFamilyId)
+        ? deviceTarget(room, node => node.kind === 'IfcSpace') : undefined;
+      if (room && !space) warnings.push('UNRESOLVED_SPACE_MAPPING');
       if (space) addEdge('LOCATED_IN', deviceRef, space.id, settingsEvidence(`deviceConfigurations.${configurationKey}.room`));
       if (contact && contactCounts.get(configurationKey) === 1 && configuration.object) {
         const object = configuration.object;
-        addMonitor(entityRef, object.sourceModelId ?? object.modelId, object.guid, object.ifcClass, `deviceConfigurations.${configurationKey}.object`);
+        addMonitor(entityRef, { ...object, sourceModelId: object.sourceModelId ?? object.modelId },
+          object.ifcClass, `deviceConfigurations.${configurationKey}.object`);
       }
     } else {
       const mapping = source.settings.deviceIfcMappings?.[configurationKey];
       if (contact && contactCounts.get(configurationKey) === 1 && mapping?.status === 'CONFIRMED'
         && mapping.haDeviceId === configurationKey && mapping.entityIds?.includes(state.entity_id) && mapping.ifcGuid && mapping.ifcClass) {
-        addMonitor(entityRef, mapping.modelId, mapping.ifcGuid, mapping.ifcClass, `deviceIfcMappings.${configurationKey}`);
+        addMonitor(entityRef, { guid: mapping.ifcGuid, modelId: mapping.modelId, sourceModelId: mapping.modelId },
+          mapping.ifcClass, `deviceIfcMappings.${configurationKey}`);
       }
       if (mapping?.status === 'CONFIRMED' && mapping.ifcClass === 'IfcSpace' && mapping.ifcGuid) {
-        const space = spaceFor(mapping.ifcGuid, mapping.modelId);
+        const space = mappedSpace(mapping.ifcGuid, mapping.modelId);
         if (space) addEdge('LOCATED_IN', deviceRef, space.id, settingsEvidence(`deviceIfcMappings.${configurationKey}`));
       } else if (!mapping || mapping.status === 'UNMAPPED') {
         const areaId = registered?.area_id || source.discovery.registryDevices.find(device => device.id === physicalId)?.area_id;
         const area = areaId ? source.settings.areaIfcMappings?.[areaId] : null;
         if (area?.status === 'CONFIRMED' && area.ifcGuid) {
-          const space = spaceFor(area.ifcGuid, area.modelId);
+          const space = mappedSpace(area.ifcGuid, area.modelId);
           if (space) addEdge('LOCATED_IN', deviceRef, space.id, settingsEvidence(`areaIfcMappings.${areaId}`, true), { viaArea: areaId });
         }
       }

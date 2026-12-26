@@ -60,8 +60,34 @@ export async function validate() {
     }
     return found;
   }
-  assert.deepEqual((await discover()).sort(), apps.map(app => `${app}/config.yaml`).sort());
+  // This branch distributes the source-built worker separately from the two GHCR images.
+  const worker = 'twindeck_ifc_worker';
+  const config = await yaml(worker + '/config.yaml');
+  assert.equal(config.slug, worker);
+  assert.match(config.version, /^\d+\.\d+\.\d+$/);
+  assert.deepEqual([...config.arch].sort(), ['aarch64', 'amd64']);
+  assert.equal(config.image, undefined);
+  assert.equal(config.init, true);
+  assert.equal(config.schema.supabase_worker_key, 'password(40,)');
+  assert.equal(config.options.supabase_worker_key, null);
+  for (const key of Object.keys(config.options)) assert.ok(key in config.schema);
+  const source = file => readFile(resolve(root, worker, file), 'utf8');
+  assert.ok((await source('CHANGELOG.md')).includes('## ' + config.version));
+  const docker = await source('Dockerfile');
+  assert.match(docker, /CMD \["node", "start.mjs", "--watch"\]/);
+  const include = (await source('.dockerignore')).split(/\r?\n/);
+  for (const [, files] of docker.matchAll(/^COPY (.+) \S+$/gm)) {
+    for (const file of files.trim().split(/\s+/)) {
+      assert.ok(include.includes('!' + file), file);
+      assert.ok((await source(file)).length, file);
+      if (file.endsWith('.mjs')) {
+        const check = spawnSync(process.execPath, ['--check', resolve(root, worker, file)], { encoding: 'utf8' });
+        assert.equal(check.status, 0, check.stderr);
+      }
+    }
+  }
+  assert.deepEqual((await discover()).sort(), [...apps, worker].map(app => `${app}/config.yaml`).sort());
   for (const name of await readdir(resolve(root, '.github/workflows'))) await yaml(`.github/workflows/${name}`);
-  console.log('Validated repository, both app configurations, image/version references, scripts and workflows.');
+  console.log('Validated repository, image apps, source-built IFC worker, scripts and workflows.');
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await validate();

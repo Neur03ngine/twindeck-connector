@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { setTimeout } from 'node:timers/promises';
-import { artifactReady, checkIfcRuntime, preparePrivateModel } from './lib/prepare-private-model.mjs';
+import { artifactReady, checkIfcRuntime, hasPendingModel, preparePrivateModel } from './lib/prepare-private-model.mjs';
 import { loadIfcGraphValidator } from './lib/ifc-graph-validation.mjs';
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -31,10 +31,18 @@ if (homeIds.some(id => !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-
 if (process.argv.includes('--require-home-filter') && !homeIds.length) throw new Error('Configure at least one home for IFC preparation.');
 if (watch) await checkIfcRuntime();
 let stopped = false;
-process.on('SIGINT', () => { stopped = true; });
-process.on('SIGTERM', () => { stopped = true; });
+const shutdown = new AbortController();
+for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => { stopped = true; shutdown.abort(); });
+let reconcileAt = 0;
 
 async function run() {
+  if (watch && !force && Date.now() < reconcileAt) {
+    const deferred = [...retryAfter].filter(([, until]) => until > Date.now()).map(([id]) => id);
+    if (!await hasPendingModel(client, homeIds, prepareGraph, deferred)) return;
+  }
+  // Reconcile on startup, after errors, and periodically even if the
+  // pending set is empty (new homes with already-prepared graphs).
+  reconcileAt = 0;
   let after = '', completed = 0, failed = 0;
   const scannedHomes = new Set();
   for (;;) {
@@ -96,9 +104,15 @@ async function run() {
     }
   }
   console.info(JSON.stringify({ prepared: completed, failed }));
+  if (!failed) reconcileAt = Date.now() + (refreshOrigin ? 5 : 30) * 60000;
   if (failed && !watch) process.exitCode = 1;
 }
 do {
-  try { await run(); } catch (error) { console.error(error instanceof Error ? error.message : 'Conversion scan failed.'); if (!watch) process.exitCode = 1; }
-  if (watch && !stopped) await setTimeout(30000);
+  try { await run(); } catch (error) {
+    reconcileAt = 0;
+    console.error(error instanceof Error ? error.message : 'Conversion scan failed.');
+    if (!watch) process.exitCode = 1;
+  }
+  if (watch && !stopped) await setTimeout(30000, undefined, { signal: shutdown.signal })
+    .catch(error => { if (!stopped) throw error; });
 } while (watch && !stopped);

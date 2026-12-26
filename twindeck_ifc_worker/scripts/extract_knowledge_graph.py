@@ -173,7 +173,7 @@ def extract_graph(model, model_id, revision, rendered=None):
                     if material.Name:
                         entities[entity.GlobalId]["materials"].append({"name": material.Name, "sourceRecordId": rel.GlobalId})
     return {"modelId": model_id, "revision": revision,
-        "capabilities": {"doorSpaceBoundaries": True, "doorInventory": True, "windowSpaceBoundaries": True, "windowInventory": True},
+        "capabilities": {"doorSpaceBoundaries": True, "doorInventory": True, "windowSpaceBoundaries": True, "windowInventory": True, "expandedElementInventory": True},
         "entities": list(entities.values()), "relations": relations}
 
 

@@ -4,13 +4,11 @@ export const additionalIfcElementKinds = [
   'IfcRailing', 'IfcPlate', 'IfcFurniture', 'IfcSanitaryTerminal', 'IfcBuildingElementProxy',
   'IfcElectricAppliance', 'IfcBoiler', 'IfcElectricDistributionBoard', 'IfcSpaceHeater',
 ] as const;
-export const ifcKinds = [
-  'IfcProject', 'IfcSite', 'IfcBuilding', 'IfcBuildingStorey', 'IfcSpace',
-  'IfcWall', 'IfcDoor', 'IfcWindow', ...additionalIfcElementKinds,
-] as const;
+export const ifcKinds = ['IfcProject', 'IfcSite', 'IfcBuilding', 'IfcBuildingStorey', 'IfcWall', 'IfcSpace', 'IfcDoor', 'IfcWindow',
+  ...additionalIfcElementKinds] as const;
 const buildingObjectKinds = new Set<string>(['IfcWall', 'IfcDoor', 'IfcWindow', 'IfcElement', ...additionalIfcElementKinds]);
 export type IfcKind = typeof ifcKinds[number];
-export type NodeKind = IfcKind | 'IfcElement' | 'IfcSourceModel' | 'ClassificationRef' | 'HADevice' | 'HAEntity' | 'DeviceGroup' | 'Document' | 'MaintenanceTask';
+export type NodeKind = IfcKind | 'IfcSourceModel' | 'ClassificationRef' | 'HADevice' | 'HAEntity' | 'DeviceGroup' | 'Document' | 'MaintenanceTask' | 'IfcElement';
 export function isBuildingObject(kind: NodeKind) {
   return buildingObjectKinds.has(kind);
 }
@@ -36,7 +34,7 @@ export type IfcEntity = { guid: string; ifcClass: IfcKind; name?: string | null;
   materials?: { name: string; sourceRecordId: string }[];
   classifications?: { system: string | null; edition: string | null; code: string | null; name: string | null; sourceRecordId: string }[] };
 export type IfcModel = { modelId: string; revision: string; capabilities?: { doorSpaceBoundaries?: boolean; doorInventory?: boolean;
-  windowSpaceBoundaries?: boolean; windowInventory?: boolean }; entities: IfcEntity[];
+  windowSpaceBoundaries?: boolean; windowInventory?: boolean; expandedElementInventory?: boolean }; entities: IfcEntity[];
   relations: { id: string; type: 'IfcRelAggregates' | 'IfcRelContainedInSpatialStructure' | 'IfcRelSpaceBoundary'
     | 'IfcRelVoidsElement' | 'IfcRelFillsElement';
     from: string; to: string; physicalOrVirtualBoundary?: string | null; internalOrExternalBoundary?: string | null }[] };

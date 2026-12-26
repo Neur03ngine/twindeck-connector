@@ -29,3 +29,4 @@
 !core/contracts/deviceCategories.ts
 !core/contracts/documentMetadata.ts
 !core/contracts/documentTypes.ts
+!core/contracts/ifcDeviceReference.ts
