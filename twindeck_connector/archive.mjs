@@ -77,6 +77,18 @@ export function sanitizeArchiveValue(entityId, rawState, attributes = {}) {
 }
 
 /** The only new cloud-initiated HA read is a finite Recorder window for one entity. */
+// A narrow read-only alternative to archive replay for device energy estimates.
+// Only these domains can return their on/off state and light brightness.
+export function usageHistoryRequest(path, now = Date.now()) {
+  if (typeof path !== 'string' || path.length > 350) return null;
+  const m = /^\/twindeck\/energy\/usage\/((?:light|switch|fan|media_player|input_boolean)\.[a-z0-9_]+)\/([\dTZ.:-]+)\/([\dTZ.:-]+)$/.exec(path);
+  if (!m || m[1].length > 250 || archiveSensitiveIdentifier(m[1])) return null;
+  const [, id, start, end] = m;
+  if (Date.parse(end) > now + 60000) return null;
+  const recorder = '/history/period/' + start + '?filter_entity_id=' + id + '&end_time=' + end + '&significant_changes_only=0';
+  return archiveHistoryRequest(recorder) === id ? { id, recorder } : null;
+}
+
 export function archiveHistoryRequest(path) {
   if (typeof path !== 'string' || path.length > 600) return null;
   const match = /^\/history\/period\/([\dATZ.%:-]+)\?filter_entity_id=([a-z_]+\.[a-z0-9_]+)&end_time=([\dATZ.%:-]+)&significant_changes_only=0$/.exec(path);

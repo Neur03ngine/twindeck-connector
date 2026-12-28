@@ -14,6 +14,26 @@ const state = (value = 'on') => ({ entity_id: 'light.kitchen', state: value, att
 const job = (changes = {}) => ({ id: crypto.randomUUID(), path: '/services/light/turn_off', method: 'POST', body: { entity_id: ['light.kitchen'] }, expiresAt: Date.now() + 20000, ...changes });
 const credential = 'a'.repeat(64), code = 'b'.repeat(32);
 
+test('device consumption admits bounded reads of known controls and returns only operational fields', async () => {
+  const start='2025-01-01T00:00:00.000Z', end='2025-01-08T00:00:00.000Z';
+  const make = (id='light.kitchen',until=end) => job({method:'GET', body:undefined,
+    path:'/twindeck/energy/usage/'+id+'/'+start+'/'+until});
+  for (const id of ['lock.front','camera.office','light.test?other=1','sensor.motion','switch.token']) {
+    assert.throws(()=>validateJob(make(id)));
+  }
+  assert.throws(()=>validateJob(make('light.kitchen','2025-01-08T00:00:00.001Z')));
+  const seen=[];
+  const ha={connected:true,states:new Map([['light.kitchen',state()]]),request:async(path,method)=>{
+    seen.push([path,method]);
+    return [[{...state(),last_updated:start,last_changed:start}]];
+  }};
+  const connector=new Connector({origin:'https://twindeck.example', homeAssistant:ha,log:()=>{}});
+  assert.equal((await connector.execute(make('light.unknown'))).ok,false);
+  assert.deepEqual((await connector.execute(make())).result, [[{entity_id:'light.kitchen',state:'on',attributes:{brightness:123},
+    last_updated:start,last_changed:start}]]);
+  assert.deepEqual(seen,[['/history/period/'+start+'?filter_entity_id=light.kitchen&end_time='+end+'&significant_changes_only=0','GET']]);
+});
+
 test('HTTPS origin and response bounds protect credentials', async () => {
   assert.equal(cloudOrigin('https://twindeck.example/'), 'https://twindeck.example');
   for (const url of ['http://twindeck.example','https://user:secret@twindeck.example','https://twindeck.example/settings','https://twindeck.example/?secret=x']) assert.throws(() => cloudOrigin(url));

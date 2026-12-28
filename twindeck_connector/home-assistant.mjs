@@ -76,7 +76,7 @@ export class HomeAssistant {
       floors: (floors || []).map(floor => pick(floor, ['floor_id','name'])),
       labels: (labels || []).map(label => pick(label, ['label_id','name'])),
       registryEntities: entities.map(entity => pick(entity, ['entity_id','device_id','area_id','disabled_by','labels'])),
-      registryDevices: devices.map(device => pick(device, ['id','area_id','name','name_by_user','manufacturer','model','labels'])),
+      registryDevices: devices.map(device => pick(device, ['id','area_id','name','name_by_user','manufacturer','model','model_id','labels'])),
     };
   }
   async initialize(socket) {

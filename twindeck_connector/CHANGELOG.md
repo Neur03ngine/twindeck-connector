@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+
+- Include Home Assistant model IDs for matching power profiles. Allow bounded device usage queries for known lights, switches, fans, media players and input booleans. Return only operating state, brightness and timestamps.
+
 ## 0.1.9
 
 - Validate and run TwinDeck weekly heating and lighting schedules, including brightness, vacation dates and automatic schedule resumption.

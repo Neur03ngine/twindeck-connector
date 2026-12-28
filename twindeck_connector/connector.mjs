@@ -6,7 +6,7 @@ import { HomeAssistant } from './home-assistant.mjs';
 import { boundedJson, cloudOrigin, meterStatisticsRequest, sanitizeState, validateJob, VERSION } from './protocol.mjs';
 import { automationFingerprint } from './automations.mjs';
 import { runConnectorOcr } from './ocr.mjs';
-import { archiveHistoryRequest, sanitizeArchiveValue } from './archive.mjs';
+import { archiveHistoryRequest, sanitizeArchiveValue, usageHistoryRequest } from './archive.mjs';
 import { cameraRequest } from './camera.mjs';
 
 const pendingBytesLimit = 16 * 1024 * 1024;
@@ -70,6 +70,22 @@ export class Connector {
           : !state || ['off', 'unknown', 'unavailable'].includes(state) ? { error: 'unavailable' }
           : camera.action === 'poll' ? viewers.poll(sessionId, candidates)
           : viewers.offer(sessionId, camera.entityId, offer);
+        return { id: job.id, ok: true, result };
+      }
+      const usage = job.method === 'GET' && usageHistoryRequest(job.path, this.cloudNow());
+      if (usage) {
+        if (!this.ha.states.has(usage.id)) throw new Error('Unknown energy device.');
+        const history = await this.ha.request(usage.recorder, 'GET');
+        if (!Array.isArray(history) || history.length > 1) throw new Error('Invalid energy history.');
+        const result = history.map(series => series.map(row => {
+          if (row.entity_id !== usage.id) throw new Error('Unexpected energy device.');
+          const value = sanitizeArchiveValue(usage.id, row.state, row.attributes);
+          const brightness = value.attributes.brightness;
+          return { entity_id: usage.id, state: ['on', 'off', 'playing', 'paused', 'idle', 'standby', 'buffering'].includes(value.state) ? value.state : 'unknown',
+            attributes: Number.isInteger(brightness) ? { brightness } : {},
+            last_changed: row.last_changed, last_updated: row.last_updated };
+        }));
+        if (Buffer.byteLength(JSON.stringify(result)) > 490000) throw new Error('Energy history is too large.');
         return { id: job.id, ok: true, result };
       }
       const meterStatistics = meterStatisticsRequest(job.path, job.method);

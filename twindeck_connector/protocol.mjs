@@ -1,5 +1,5 @@
 import { compileAutomation } from './automations.mjs';
-import { archiveHistoryRequest } from './archive.mjs';
+import { archiveHistoryRequest, usageHistoryRequest } from './archive.mjs';
 import { cameraRequest, validateCameraJob } from './camera.mjs';
 export const VERSION = 1;
 export const MAX_RESPONSE_BYTES = 1500000;
@@ -10,8 +10,10 @@ const meterTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const attributes = new Set(['friendly_name','device_class','unit_of_measurement','state_class','last_reset','temperature_unit','current_temperature','temperature','target_temperature','target_temp_low','target_temp_high','current_humidity','humidity','hvac_modes','hvac_action','preset_mode','preset_modes','fan_mode','fan_modes','swing_mode','swing_modes','swing_horizontal_mode','swing_horizontal_modes','supported_features','min_temp','max_temp','target_temp_step','min','max','step','value','brightness','rgb_color','hs_color','xy_color','color_temp_kelvin','min_color_temp_kelvin','max_color_temp_kelvin','supported_color_modes','battery_level','battery','last_triggered','id','twindeck_schedule','floor_temperature','measured_temperature','local_temperature','target_temp','options','remaining_time','remain_time','remaining_time_minutes','remaining_minutes','time_remaining','finish_time','end_time','completion_time','run_state','current_course','course','cycle','process_state']);
 export function sanitizeState(entity) {
   if (!entity || !entityPattern.test(entity.entity_id) || typeof entity.state !== 'string' || !entity.attributes || typeof entity.attributes !== 'object') throw new Error('Invalid Home Assistant state.');
+  const safe = Object.fromEntries(Object.entries(entity.attributes).filter(([key]) => attributes.has(key)));
+  if (Array.isArray(entity.attributes.entity_id) || entity.attributes.twindeck_group === true) safe.twindeck_group = true;
   return { entity_id: entity.entity_id, state: entity.state,
-    attributes: Object.fromEntries(Object.entries(entity.attributes).filter(([key]) => attributes.has(key))),
+    attributes: safe,
     last_updated: entity.last_updated, last_changed: entity.last_changed, last_reported: entity.last_reported };
 }
 export function cloudOrigin(value, allowLoopback = false) {
@@ -49,10 +51,11 @@ export function meterStatisticsRequest(path, method) {
   return { entityIds, start, end };
 }
 
-export function allowedRequest(path, method) {
+export function allowedRequest(path, method, now = Date.now()) {
   if (typeof path !== 'string') return false;
   if (cameraRequest(path, method)) return true;
   if (meterStatisticsRequest(path, method)) return true;
+  if (method === 'GET' && usageHistoryRequest(path, now)) return true;
   if (method === 'GET' && archiveHistoryRequest(path)) return true;
   if (method === 'GET' && /^\/config\/automation\/config\/twindeck_auto_[a-f0-9-]{36}_[a-f0-9-]{36}$/.test(path)) return true;
   if (method === 'GET' && (/^\/(config|states)$/.test(path) || /^\/states\/[a-z_]+\.[a-z0-9_]+$/.test(path))) return true;
@@ -72,7 +75,7 @@ function targets(value, domain) {
 }
 /** Independently constrain cloud commands before they enter the local administrator API. */
 export function validateJob(job, now = Date.now()) {
-  if (!job || typeof job.id !== 'string' || !/^[a-f0-9-]{36}$/.test(job.id) || !Number.isFinite(job.expiresAt) || job.expiresAt <= now || job.expiresAt > now + 30000 || !allowedRequest(job.path, job.method)) throw new Error('Unsupported or expired connector job.');
+  if (!job || typeof job.id !== 'string' || !/^[a-f0-9-]{36}$/.test(job.id) || !Number.isFinite(job.expiresAt) || job.expiresAt <= now || job.expiresAt > now + 30000 || !allowedRequest(job.path, job.method, now)) throw new Error('Unsupported or expired connector job.');
   if (job.method === 'GET' || job.method === 'DELETE') {
     if (job.body !== undefined) throw new Error('Unexpected request body.');
     const meterStatistics = meterStatisticsRequest(job.path, job.method);
